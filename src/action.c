@@ -2,6 +2,7 @@
 #include "reactor-uc/environment.h"
 #include "reactor-uc/logging.h"
 #include "reactor-uc/trigger.h"
+#include "reactor-uc/runtime_observer.h"
 
 #include <string.h>
 
@@ -65,6 +66,7 @@ lf_ret_t Action_schedule(Action* self, interval_t offset, const void* value) {
     switch (self->policy) {
     case ACTION_POLICY_DROP:
       LF_WARN(TRIG, "Dropping event on action %p scheduled at time (%lld, %d).", self, tag.time, tag.microstep);
+      lf_runtime_event_observed(self->super.parent->env, RUNTIME_EVENT_EVENT_DROPPED);
       return LF_OK;
 
     case ACTION_POLICY_UPDATE:
@@ -82,6 +84,7 @@ lf_ret_t Action_schedule(Action* self, interval_t offset, const void* value) {
     default:
       if (buffer_full) {
         LF_ERR(TRIG, "Action event buffer is full, dropping event. Capacity is %zu", self->max_pending_events);
+        lf_runtime_event_observed(self->super.parent->env, RUNTIME_EVENT_EVENT_DROPPED);
         return LF_VALUE_BUFFER_FULL;
       }
       if (violates_min_spacing) {
@@ -118,6 +121,7 @@ lf_ret_t Action_schedule(Action* self, interval_t offset, const void* value) {
     self->last_event_time = tag.time;
   } else {
     LF_ERR(TRIG, "Failed to schedule event on action %p at time (%lld, %d).", self, tag.time, tag.microstep);
+    lf_runtime_event_observed(self->super.parent->env, RUNTIME_EVENT_EVENT_DROPPED);
     // If scheduling the event failed, we need to free the allocated payload
     if (value != NULL) {
       self->payload_pool.free(&self->payload_pool, payload);

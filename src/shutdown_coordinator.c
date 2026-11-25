@@ -1,6 +1,7 @@
 #include <reactor-uc/shutdown_coordinator.h>
 
 #include "reactor-uc/environments/federated_environment.h"
+#include "reactor-uc/runtime_observer.h"
 
 #include <reactor-uc/logging.h>
 
@@ -25,6 +26,7 @@ static void ShutdownCoordinator_handle_message_callback(ShutdownCoordinator* sel
     }
   } else {
     LF_ERR(FED, "Failed to allocate payload for incoming shutdown coordination message. Dropping it");
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_COORDINATION_MSG_DROPPED);
   }
 }
 

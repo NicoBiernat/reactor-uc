@@ -2,6 +2,7 @@
 #include "reactor-uc/environments/federated_environment.h"
 #include "reactor-uc/tag.h"
 #include "reactor-uc/logging.h"
+#include "reactor-uc/runtime_observer.h"
 #include "proto/message.pb.h"
 
 #include <reactor-uc/timer.h>
@@ -57,6 +58,7 @@ static lf_ret_t StartupCoordinator_connect_to_neighbors_blocking(StartupCoordina
   LF_DEBUG(FED, "%s Established connection to all %zu federated peers", self->env->main->name,
            env_fed->net_bundles_size);
   self->state = StartupCoordinationState_HANDSHAKING;
+  lf_runtime_event_observed(self->env, RUNTIME_EVENT_STARTUP_CONNECTED);
   return LF_OK;
 }
 
@@ -141,6 +143,7 @@ static void StartupCoordinator_handle_message_callback(StartupCoordinator* self,
     }
   } else {
     LF_ERR(FED, "Failed to allocate payload for incoming startup coordination message. Dropping it");
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_COORDINATION_MSG_DROPPED);
   }
 }
 
@@ -220,6 +223,7 @@ static void StartupCoordinator_handle_startup_handshake_request(StartupCoordinat
       if (ret != LF_OK) {
         LF_WARN(FED, "Failed to send handshake response to neighbor %d. Dropping request and wait for next.",
                 payload->neighbor_index);
+        lf_runtime_event_observed(self->env, RUNTIME_EVENT_COORDINATION_MSG_DROPPED);
       }
     }
   }
@@ -260,6 +264,7 @@ static void StartupCoordinator_handle_startup_handshake_response(StartupCoordina
     if (all_received) {
       LF_DEBUG(FED, "Handshake completed with %zu federated peers", self->num_neighbours);
       self->state = StartupCoordinationState_NEGOTIATING;
+      lf_runtime_event_observed(self->env, RUNTIME_EVENT_STARTUP_HANDSHAKE_COMPLETED);
 
       bool during_startup = true;
       bool all_running = true;
@@ -417,6 +422,7 @@ static void StartupCoordinator_handle_start_time_proposal(StartupCoordinator* se
              self->start_time_proposal_step, self->start_time_proposal);
     if (self->start_time_proposal_step == self->longest_path) {
       LF_INFO(FED, "Start time negotiation completed Starting at " PRINTF_TIME, self->start_time_proposal);
+      lf_runtime_event_observed(self->env, RUNTIME_EVENT_STARTUP_NEGOTIATION_COMPLETED);
       self->state = StartupCoordinationState_RUNNING;
       self->env->scheduler->set_and_schedule_start_tag(self->env->scheduler, self->start_time_proposal);
       tag_t start_tag = {.time = self->start_time_proposal, .microstep = 0};

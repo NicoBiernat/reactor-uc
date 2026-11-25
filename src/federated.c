@@ -4,6 +4,7 @@
 #include "reactor-uc/platform.h"
 #include "reactor-uc/serialization.h"
 #include "reactor-uc/tag.h"
+#include "reactor-uc/runtime_observer.h"
 
 void FederatedOutputConnection_flush_reaction(Reaction* reaction) {
   Reactor* reactor = reaction->parent;
@@ -46,6 +47,7 @@ void FederatedOutputConnection_flush_reaction(Reaction* reaction) {
     }
   } else {
     LF_WARN(FED, "FedOutConn %p not connected. Dropping staged message", trigger);
+    lf_runtime_event_observed(reaction->parent->env, RUNTIME_EVENT_FED_OUTPUT_NOT_CONNECTED);
   }
 }
 
@@ -209,6 +211,7 @@ void FederatedConnectionBundle_handle_tagged_msg(FederatedConnectionBundle* self
   ret = pool->allocate(pool, &payload);
   if (ret != LF_OK) {
     LF_ERR(FED, "Input buffer at Connection %p is full. Dropping incoming msg", input);
+    lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_BUFFER_FULL);
   } else {
     LF_INFO(FED, "Allocated payload for input %p (pool payload_size=%zu)", input, pool->payload_size);
     lf_ret_t status = (*self->deserialize_hooks[msg->conn_id])(payload, msg->payload.bytes, msg->payload.size);
@@ -223,6 +226,7 @@ void FederatedConnectionBundle_handle_tagged_msg(FederatedConnectionBundle* self
       switch (ret) {
       case LF_AFTER_STOP_TAG:
         LF_WARN(FED, "Tried scheduling event after stop tag. Dropping");
+        lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_AFTER_STOP_TAG);
         pool->free(pool, payload);
         break;
       case LF_PAST_TAG: {
@@ -244,12 +248,14 @@ void FederatedConnectionBundle_handle_tagged_msg(FederatedConnectionBundle* self
           queued = true;
         } else {
           LF_ERR(FED, "Failed to schedule event at current tag also. Dropping");
+          lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_PAST_TAG_DROPPED);
           pool->free(pool, payload);
         }
         break;
       }
       case LF_INVALID_TAG:
         LF_WARN(FED, "Dropping event with invalid tag");
+        lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_DROPPED_OTHER);
         pool->free(pool, payload);
         break;
       case LF_OK:
@@ -260,6 +266,7 @@ void FederatedConnectionBundle_handle_tagged_msg(FederatedConnectionBundle* self
       case LF_EVENT_QUEUE_FULL:
         LF_ERR(FED, "EventQueue is full! desired tag: " PRINTF_TAG " current tag: " PRINTF_TAG, tag,
                env->get_logical_time(env));
+        lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_DROPPED_OTHER);
         pool->free(pool, payload);
         break;
       default:
@@ -270,6 +277,7 @@ void FederatedConnectionBundle_handle_tagged_msg(FederatedConnectionBundle* self
       }
     } else {
       LF_ERR(FED, "Cannot deserialize message from other Federate. Dropping");
+      lf_runtime_event_observed(env, RUNTIME_EVENT_FED_INPUT_DROPPED_OTHER);
       pool->free(pool, payload);
     }
     if (!queued) {
@@ -311,6 +319,7 @@ void FederatedConnectionBundle_msg_received_cb(FederatedConnectionBundle* self, 
     break;
   default:
     LF_ERR(FED, "Unknown message type %d. Dropping message.", msg->which_message);
+    lf_runtime_event_observed(self->parent->env, RUNTIME_EVENT_FED_INPUT_DROPPED_OTHER);
     return;
   }
 }
