@@ -168,6 +168,41 @@ void test_send_multiple_messages_in_order(void) {
   }
 }
 
+void test_total_stats_count_messages(void) {
+  CoapUdpIpChannelTotalStats before;
+  CoapUdpIpChannelTotalStats after;
+  TEST_ASSERT_OK(channel->open_connection(channel));
+  TEST_ASSERT_TRUE(wait_until_connected());
+  channel->register_receive_callback(channel, server_callback_handler, &bundle);
+
+  CoapUdpIpChannel_get_total_stats(&before);
+  FederateMessage msg;
+  for (int i = 0; i < NUM_MESSAGES; i++) {
+    build_message(&msg, i);
+    TEST_ASSERT_OK(channel->send_blocking(channel, &msg));
+  }
+  for (int i = 0; i < 200 && received_count < NUM_MESSAGES; i++) {
+    k_msleep(10);
+  }
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, received_count);
+  // send_blocking returns before the ACK; wait until all are acknowledged.
+  for (int i = 0; i < 200; i++) {
+    CoapUdpIpChannel_get_total_stats(&after);
+    if (after.acked - before.acked == NUM_MESSAGES) {
+      break;
+    }
+    k_msleep(10);
+  }
+
+  // The channel talks to our own server, so every message is counted as sent and as received.
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.sent_con - before.sent_con);
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.acked - before.acked);
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.rx_con - before.rx_con);
+  TEST_ASSERT_EQUAL(0, after.failed - before.failed);
+  TEST_ASSERT_EQUAL(0, after.dropped - before.dropped);
+  TEST_ASSERT_EQUAL(0, after.rx_dup - before.rx_dup);
+}
+
 void test_close_connection(void) {
   TEST_ASSERT_OK(channel->open_connection(channel));
   TEST_ASSERT_TRUE(wait_until_connected());
@@ -237,6 +272,7 @@ int main(void) {
   RUN_TEST(test_send_fails_if_not_connected);
   RUN_TEST(test_client_send_and_server_recv);
   RUN_TEST(test_send_multiple_messages_in_order);
+  RUN_TEST(test_total_stats_count_messages);
   RUN_TEST(test_close_connection);
   RUN_TEST(test_reopen_connection_after_close);
   RUN_TEST(test_connect_after_free_with_request_in_flight);
