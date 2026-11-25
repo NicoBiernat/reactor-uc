@@ -2,6 +2,7 @@
 #include "reactor-uc/environment.h"
 #include "reactor-uc/event.h"
 #include "reactor-uc/logging.h"
+#include "reactor-uc/runtime_observer.h"
 #include <assert.h>
 #include <string.h>
 
@@ -149,6 +150,7 @@ void DelayedConnection_cleanup(Trigger* trigger) {
     lf_ret_t ret = sched->schedule_at(sched, &event);
     if (ret != LF_OK && self->staged_payload_ptr != NULL) {
       LF_WARN(CONN, "Failed to schedule delayed connection %p, returning payload to the pool", trigger);
+      lf_runtime_event_observed(env, RUNTIME_EVENT_EVENT_DROPPED);
       trigger->payload_pool->free(trigger->payload_pool, self->staged_payload_ptr);
     }
     self->staged_payload_ptr = NULL;
@@ -171,6 +173,7 @@ void DelayedConnection_trigger_downstreams(Connection* _self, tag_t intended_tag
     if (ret != LF_OK) {
       LF_ERR(CONN, "No more space in event buffer for delayed connection %p, dropping. Capacity is %zu", _self,
              self->payload_pool.capacity);
+      lf_runtime_event_observed(_self->super.parent->env, RUNTIME_EVENT_EVENT_DROPPED);
       return;
     }
   }

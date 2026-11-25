@@ -29,6 +29,7 @@
 #include "reactor-uc/shutdown_coordinator.h"
 #include "reactor-uc/federated.h"
 #include "reactor-uc/network_channel.h"
+#include "reactor-uc/runtime_observer.h"
 #include "reactor-uc/serialization.h"
 #endif
 

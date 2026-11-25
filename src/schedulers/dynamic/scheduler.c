@@ -7,6 +7,7 @@
 #include "reactor-uc/logging.h"
 #include "reactor-uc/timer.h"
 #include "reactor-uc/tag.h"
+#include "reactor-uc/runtime_observer.h"
 
 /**
  * @brief Builtin triggers (startup/shutdown) are chained together as a linked
@@ -359,6 +360,7 @@ void Scheduler_run(Scheduler* untyped_self) {
       // tag is decided, or receive an input in that period.
       LF_WARN(SCHED, "Dropping event with tag " PRINTF_TAG " because it is before start tag " PRINTF_TAG,
               PRINTF_TAG_ARGS(next_tag), PRINTF_TAG_ARGS(start_tag));
+      lf_runtime_event_observed(self->env, RUNTIME_EVENT_EVENT_DROPPED);
       ArbitraryEvent e;
       self->event_queue->pop(self->event_queue, (AbstractEvent*)&e);
       // Timers and builtin triggers have no payload pool.
@@ -502,6 +504,7 @@ lf_ret_t Scheduler_schedule_at(Scheduler* super, Event* event) {
     // Asserting here panics the board.
     LF_WARN(SCHED, "Event queue rejected event at tag " PRINTF_TAG " (%d); dropping", PRINTF_TAG_ARGS(event->super.tag),
             ret);
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_EVENT_DROPPED);
     goto unlock_and_return;
   }
 

@@ -2,6 +2,7 @@
 #include "reactor-uc/environments/federated_environment.h"
 #include "reactor-uc/error.h"
 #include "reactor-uc/logging.h"
+#include "reactor-uc/runtime_observer.h"
 #include "proto/message.pb.h"
 
 #define UNKNOWN_PRIORITY INT32_MAX // If priority is unknown we set it to the maximum int32 value
@@ -212,6 +213,7 @@ static void ClockSynchronization_handle_message_callback(ClockSynchronization* s
     }
   } else {
     LF_WARN(CLOCK_SYNC, "Failed to allocate payload for clock-sync system event. %i ", ret);
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_CLOCK_SYNC_MSG_DROPPED);
   }
 }
 
@@ -303,6 +305,7 @@ static void ClockSynchronization_handle_sync_response(ClockSynchronization* self
   if (msg->sequence_number != self->sequence_number) {
     LF_WARN(CLOCK_SYNC, "Received out-of-order sync response %" PRId32 " from neighbor %d dropping",
             msg->sequence_number, src_neighbor);
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_CLOCK_SYNC_OUT_OF_ORDER);
     return;
   }
 
@@ -330,6 +333,7 @@ static void ClockSynchronization_handle_delay_response(ClockSynchronization* sel
   LF_DEBUG(CLOCK_SYNC, "Handling delay response");
   if (msg->sequence_number != self->sequence_number) {
     LF_WARN(CLOCK_SYNC, "Received out-of-order sync response %" PRId32 ", dropping", msg->sequence_number);
+    lf_runtime_event_observed(self->env, RUNTIME_EVENT_CLOCK_SYNC_OUT_OF_ORDER);
     return;
   }
   self->timestamps.t4 = msg->time;

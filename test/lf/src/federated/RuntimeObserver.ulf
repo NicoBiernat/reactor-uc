@@ -1,0 +1,70 @@
+// Checks that lf_runtime_event_observed reports the startup milestones of a federate once each and in order
+// (connected, handshake completed, start time negotiated, all before the startup reaction) and nothing dropped.
+reactor Src {
+  output out: int
+  // Offset 5ms: the last message (905ms + 10ms) arrives before the stop tag (1s), so nothing is dropped after it.
+  timer t(5ms, 100ms)
+  reaction(t) -> out {=
+    lf_set(out, 42);
+  =}
+}
+
+reactor Dst {
+  preamble {=
+    static int observed[RUNTIME_EVENT_COUNT];
+    static int order[3];
+    static int milestones = 0;
+
+    void lf_runtime_event_observed(Environment* env, RuntimeEvent event) {
+      (void)env;
+      if (event >= RUNTIME_EVENT_COUNT) {
+        return;
+      }
+      observed[event]++;
+      if (event >= RUNTIME_EVENT_STARTUP_CONNECTED && milestones < 3) {
+        order[milestones++] = event;
+      }
+    }
+  =}
+
+  input in: int
+  state received: int = 0
+
+  reaction(startup) {=
+    validate(milestones == 3);
+    validate(order[0] == RUNTIME_EVENT_STARTUP_CONNECTED);
+    validate(order[1] == RUNTIME_EVENT_STARTUP_HANDSHAKE_COMPLETED);
+    validate(order[2] == RUNTIME_EVENT_STARTUP_NEGOTIATION_COMPLETED);
+  =}
+
+  reaction(in) {=
+    validate(in->value == 42);
+    self->received++;
+  =}
+
+  reaction(shutdown) {=
+    printf("Received %d messages\n", self->received);
+    validate(self->received >= 5);
+    for (int i = 0; i < RUNTIME_EVENT_STARTUP_CONNECTED; i++) {
+      if (observed[i] != 0) {
+        printf("Runtime event %d observed %d times\n", i, observed[i]);
+      }
+      validate(observed[i] == 0);
+    }
+    for (int i = RUNTIME_EVENT_STARTUP_CONNECTED; i < RUNTIME_EVENT_COUNT; i++) {
+      validate(observed[i] == 1);
+    }
+  =}
+}
+
+@platform("native")
+@timeout(1s)
+federated reactor {
+  @maxwait(100ms)
+  r1 = new Src()
+
+  @maxwait(100ms)
+  r2 = new Dst()
+
+  r1.out -> r2.in after 10ms
+}
