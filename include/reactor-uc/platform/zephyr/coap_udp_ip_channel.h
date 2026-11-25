@@ -200,4 +200,25 @@ struct CoapUdpIpChannel {
 
 void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, int remote_protocol_family);
 
+/**
+ * Counters of all CoAP channels of this node together, since boot. Unlike the per-channel CoapUdpIpChannelStats
+ * (COAP_UDP_IP_CHANNEL_STATS), they are always kept: one set per node, independent of the number of channels.
+ */
+typedef struct {
+  uint32_t sent_con;        // confirmable /message requests (first transmissions)
+  uint32_t sent_non;        // non-confirmable /message requests (clock-sync timing messages)
+  uint32_t retransmissions; // retransmissions of confirmable /message requests
+  uint32_t acked;           // confirmable /message requests that were acknowledged
+  uint32_t failed;          // confirmable /message requests that failed (no ACK after all retransmissions, reset or
+                            // error code); each one makes its channel lose the connection
+  uint32_t dropped;         // queued messages dropped because the connection was lost or closed
+  uint32_t rx_con;          // confirmable /message requests received and delivered
+  uint32_t rx_non;          // non-confirmable /message requests received and delivered
+  uint32_t rx_dup;          // retransmissions of an already delivered request (our ACK was lost or late)
+  uint32_t connect_failed;  // /connect requests that were rejected or not answered (retried by the channel)
+} CoapUdpIpChannelTotalStats;
+
+/** Copy the counters of all CoAP channels of this node (see CoapUdpIpChannelTotalStats) into @p stats. */
+void CoapUdpIpChannel_get_total_stats(CoapUdpIpChannelTotalStats* stats);
+
 #endif // REACTOR_UC_ZEPHYR_COAP_UDP_IP_CHANNEL_H
