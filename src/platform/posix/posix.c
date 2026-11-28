@@ -12,9 +12,25 @@ static PlatformPosix platform;
 
 static instant_t convert_timespec_to_ns(struct timespec tp) { return ((instant_t)tp.tv_sec) * BILLION + tp.tv_nsec; }
 
-static instant_t raw_realtime_ns(void) {
+/**
+ * @brief The clock behind physical time, chosen at build time (CMake LF_POSIX_CLOCK).
+ *
+ * CLOCK_REALTIME (default) counts from 1970, so federates on different hosts share a time base even without clock
+ * synchronization, but it can be stepped (NTP step, manual setting), which breaks the relation between physical and
+ * logical time and makes pthread_cond_timedwait sleep too long or too short across the step.
+ * CLOCK_MONOTONIC (LF_POSIX_CLOCK_MONOTONIC) is never stepped. Its zero is arbitrary (boot), so it is only comparable
+ * on one host, which is enough with LF clock synchronization (e.g. for a grandmaster on a host). On Linux, NTP still
+ * slews it like CLOCK_REALTIME.
+ */
+#if defined(LF_POSIX_CLOCK_MONOTONIC)
+#define LF_POSIX_CLOCK_ID CLOCK_MONOTONIC
+#else
+#define LF_POSIX_CLOCK_ID CLOCK_REALTIME
+#endif
+
+static instant_t raw_clock_ns(void) {
   struct timespec tspec;
-  if (clock_gettime(CLOCK_REALTIME, (struct timespec*)&tspec) != 0) {
+  if (clock_gettime(LF_POSIX_CLOCK_ID, (struct timespec*)&tspec) != 0) {
     throw("POSIX could not get physical time");
   }
   return convert_timespec_to_ns(tspec);
@@ -23,12 +39,12 @@ static instant_t raw_realtime_ns(void) {
 /**
  * @brief The instant this process treats as zero on its physical clock.
  *
- * POSIX reports CLOCK_REALTIME, which counts from 1970, while every embedded
- * platform here counts from boot. Counting from process start puts a host federate
+ * CLOCK_REALTIME counts from 1970 (CLOCK_MONOTONIC from boot), while every embedded
+ * platform here counts from its own boot. Counting from process start puts a host federate
  * on the same scale as the embedded federates, but it is not stable across
  * multiple federates on the same host.
- * LF_CLOCK_EPOCH_NS overrides it with an absolute CLOCK_REALTIME value in
- * nanoseconds. Several federates on one host launched a moment apart would
+ * LF_CLOCK_EPOCH_NS overrides it with an absolute value of the selected clock
+ * (LF_POSIX_CLOCK_ID) in nanoseconds. Several federates on one host launched a moment apart would
  * otherwise get slightly different zeros, and that difference behaves exactly
  * like clock-synchronisation error. A  launcher that exports one value to all
  * of them removes it. Ignored unless it parses and lies in the past.
@@ -37,7 +53,7 @@ static instant_t clock_epoch = 0;
 static pthread_once_t clock_epoch_once = PTHREAD_ONCE_INIT;
 
 static void init_clock_epoch(void) {
-  const instant_t now = raw_realtime_ns();
+  const instant_t now = raw_clock_ns();
   const char* env = getenv("LF_CLOCK_EPOCH_NS");
   if (env != NULL && env[0] != '\0') {
     errno = 0;
@@ -53,7 +69,7 @@ static void init_clock_epoch(void) {
 }
 
 /**
- * @brief This process's zero instant, on the raw CLOCK_REALTIME scale.
+ * @brief This process's zero instant, on the raw scale of LF_POSIX_CLOCK_ID.
  *
  * pthread_once because the network thread reads the clock too, and two threads
  * racing to initialise it could otherwise settle on different zeros.
@@ -84,7 +100,7 @@ static struct timespec convert_ns_to_timespec(instant_t time) {
 
 instant_t PlatformPosix_get_physical_time(Platform* super) {
   (void)super;
-  return raw_realtime_ns() - clock_epoch_ns();
+  return raw_clock_ns() - clock_epoch_ns();
 }
 
 lf_ret_t PlatformPosix_wait_until_interruptible(Platform* super, instant_t wakeup_time) {
@@ -99,8 +115,8 @@ lf_ret_t PlatformPosix_wait_until_interruptible(Platform* super, instant_t wakeu
     return LF_SLEEP_INTERRUPTED;
   }
 
-  // Convert time back to CLOCK_REALTIME, which is what pthread_cond_timedwait expects.
-  // The epoch is added back to the wakeup time to get the absolute time on the CLOCK_REALTIME scale.
+  // Convert time back to the raw clock, which is what pthread_cond_timedwait expects (the condition variable uses
+  // LF_POSIX_CLOCK_ID, see Platform_ctor). The epoch is added back to the wakeup time to get the absolute time.
   const instant_t epoch = clock_epoch_ns();
   // If the wakeup time is too far in the future, we use FOREVER to avoid overflow.
   const instant_t deadline = (wakeup_time > FOREVER - epoch) ? FOREVER : wakeup_time + epoch;
@@ -165,8 +181,17 @@ void Platform_ctor(Platform* super) {
   signal(SIGTERM, handle_signal);
   Mutex_ctor(&self->mutex.super);
 
-  // Initialize the condition variable used for sleeping.
+  // Initialize the condition variable used for sleeping. Its timeouts are absolute times of LF_POSIX_CLOCK_ID
+  // (CLOCK_REALTIME is the default of a condition variable).
+#if defined(LF_POSIX_CLOCK_MONOTONIC)
+  pthread_condattr_t cond_attr;
+  validaten(pthread_condattr_init(&cond_attr));
+  validaten(pthread_condattr_setclock(&cond_attr, CLOCK_MONOTONIC));
+  validaten(pthread_cond_init(&self->cond, &cond_attr));
+  validaten(pthread_condattr_destroy(&cond_attr));
+#else
   validaten(pthread_cond_init(&self->cond, NULL));
+#endif
 }
 
 Platform* Platform_new() { return &platform.super; }
