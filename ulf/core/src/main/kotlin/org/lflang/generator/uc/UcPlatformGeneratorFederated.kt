@@ -31,7 +31,10 @@ class UcPlatformGeneratorFederated(
     val makeGenerator = UcMakeGeneratorFederated(federate, generator.fileConfig)
     super.doGeneratePlatformFiles(mainGenerator, cmakeGenerator, makeGenerator)
 
-    if (AttributeUtils.getPlatform(federate.inst) == PlatformType.Platform.NATIVE) {
+    // The launch script starts all federates as local processes, so it only makes sense if every federate is native.
+    // In a mixed federation (e.g. a native federate with embedded federates), the embedded federates are flashed
+    // and started separately, and bin/<name> may already be used by the project for the embedded binaries.
+    if (generator.federates.all { AttributeUtils.getPlatform(it.inst) == PlatformType.Platform.NATIVE }) {
       messageReporter.nowhere().info("Generating launch script for native federation.")
       generateLaunchScript()
     }
