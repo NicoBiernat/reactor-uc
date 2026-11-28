@@ -25,8 +25,8 @@ lf_ret_t PhysicalClock_set_time(PhysicalClock* self, instant_t time) {
  * The caller must already hold `self->mutex`.
  */
 static instant_t time_at_locked(PhysicalClock* self, instant_t current_hw_time) {
-  // The platform clock is not guaranteed to be monotonic. On POSIX it is CLOCK_REALTIME,
-  // which NTP or an operator can step backwards. So clamp the elapsed interval at
+  // The platform clock is not guaranteed to be monotonic. On POSIX it is CLOCK_REALTIME by default
+  // (LF_POSIX_CLOCK), which NTP or an operator can step backwards. So clamp the elapsed interval at
   // zero instead of asserting: a backwards step must not flip the sign of the frequency
   // adjustment term, which would move the synchronized clock further backwards than the
   // hardware step itself.
