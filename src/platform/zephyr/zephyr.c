@@ -52,22 +52,56 @@ lf_ret_t PlatformZephyr_wait_for(Platform* super, interval_t duration) {
   return LF_OK;
 }
 
+#ifdef CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER
+// Lower bound of the cycle count at kernel tick 0 (set in Platform_ctor). Physical time counts from cycle 0, the
+// kernel's ticks from the start of the system timer driver; some counters already run before (e.g. since reset).
+static uint64_t tick_zero_cycles;
+#endif
+
+// ceil(x * num / den) without overflowing for large x (needs num * den < 2^64).
+static uint64_t scale_ceil(uint64_t x, uint64_t num, uint64_t den) {
+  return (x / den) * num + ((x % den) * num + den - 1) / den;
+}
+
+// Absolute kernel timeout at the first tick at or after the physical time `wakeup_time`. A relative timeout is rounded
+// up to whole ticks and gets one extra tick (the kernel cannot tell how much of the current tick has passed), so it
+// wakes up to 2 ticks late; the absolute one wakes at most 1 tick late and never early: the tick fires at a cycle count
+// >= tick_zero_cycles + its offset, and tick_zero_cycles is a lower bound of the real one.
+static k_timeout_t wakeup_timeout(instant_t wakeup_time) {
+  if (wakeup_time == FOREVER) {
+    return K_FOREVER;
+  }
+#ifdef CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER
+  uint64_t cycles = scale_ceil((uint64_t)wakeup_time, sys_clock_hw_cycles_per_sec(), NSEC_PER_SEC);
+  cycles = cycles > tick_zero_cycles ? cycles - tick_zero_cycles : 0;
+  uint64_t ticks = scale_ceil(cycles, CONFIG_SYS_CLOCK_TICKS_PER_SEC, sys_clock_hw_cycles_per_sec());
+#else
+  uint64_t ticks = scale_ceil((uint64_t)wakeup_time, CONFIG_SYS_CLOCK_TICKS_PER_SEC, NSEC_PER_SEC);
+#endif
+  return K_TIMEOUT_ABS_TICKS(ticks);
+}
+
 lf_ret_t PlatformZephyr_wait_until(Platform* super, instant_t wakeup_time) {
   LF_DEBUG(PLATFORM, "Waiting until " PRINTF_TIME, wakeup_time);
-  interval_t sleep_duration = wakeup_time - super->get_physical_time(super);
-  return PlatformZephyr_wait_for(super, sleep_duration);
+  if (wakeup_time <= super->get_physical_time(super)) {
+    return LF_OK;
+  }
+  k_timeout_t timeout = wakeup_timeout(wakeup_time);
+  while (k_sleep(timeout) > 0) { // only if awoken early by k_wakeup (should not happen), sleep until the same tick
+  }
+  return LF_OK;
 }
 
 lf_ret_t PlatformZephyr_wait_until_interruptible(Platform* super, instant_t wakeup_time) {
   PlatformZephyr* self = (PlatformZephyr*)super;
   LF_DEBUG(PLATFORM, "Wait until interruptible " PRINTF_TIME, wakeup_time);
-  interval_t sleep_duration = wakeup_time - super->get_physical_time(super);
-  LF_DEBUG(PLATFORM, "Wait until interruptible for " PRINTF_TIME, wakeup_time);
-  if (sleep_duration < 0) {
+  instant_t now = super->get_physical_time(super);
+  if (wakeup_time < now) {
     return LF_OK;
   }
 
-  int ret = k_sem_take(&self->sem, K_NSEC(sleep_duration));
+  // At the wakeup time itself, only check for a pending event (as a zero relative timeout did before).
+  int ret = k_sem_take(&self->sem, wakeup_time == now ? K_NO_WAIT : wakeup_timeout(wakeup_time));
 
   if (ret == 0) {
     LF_DEBUG(PLATFORM, "Wait until interrupted");
@@ -95,6 +129,14 @@ void Platform_ctor(Platform* super) {
   super->wait_for = PlatformZephyr_wait_for;
   super->wait_until_interruptible = PlatformZephyr_wait_until_interruptible;
   super->notify = PlatformZephyr_notify;
+#ifdef CONFIG_TIMER_HAS_64BIT_CYCLE_COUNTER
+  // Read the cycles first: a tick that passes before the tick count is read only lowers the bound.
+  // cycles - tick_zero < (ticks + 1) * cycles per tick, so tick_zero > cycles - (ticks + 1) * cycles per tick.
+  uint64_t cycles_now = k_cycle_get_64();
+  uint64_t ticks_now = (uint64_t)k_uptime_ticks();
+  uint64_t span = scale_ceil(ticks_now + 1, sys_clock_hw_cycles_per_sec(), CONFIG_SYS_CLOCK_TICKS_PER_SEC);
+  tick_zero_cycles = cycles_now > span ? cycles_now - span : 0;
+#endif
 #if defined(CONFIG_CORTEX_M_SYSTICK) && defined(CONFIG_TICKLESS_KERNEL)
   // The physical time comes from the system timer. In tickless mode, Zephyr's SysTick driver resets the 24-bit
   // counter whenever it reprograms the next timeout, and the cycles between its last read and the reset are not
