@@ -95,6 +95,14 @@ void Platform_ctor(Platform* super) {
   super->wait_for = PlatformZephyr_wait_for;
   super->wait_until_interruptible = PlatformZephyr_wait_until_interruptible;
   super->notify = PlatformZephyr_notify;
+#if defined(CONFIG_CORTEX_M_SYSTICK) && defined(CONFIG_TICKLESS_KERNEL)
+  // The physical time comes from the system timer. In tickless mode, Zephyr's SysTick driver resets the 24-bit
+  // counter whenever it reprograms the next timeout, and the cycles between its last read and the reset are not
+  // counted. So the clock runs slow, the more the busier the federate is (measured on an RP2040: -40 ppm idle,
+  // -660 ppm on a busy clock-sync grandmaster).
+  LF_WARN(PLATFORM, "System timer is the 24-bit SysTick (extended in software) in tickless mode: physical time may "
+                    "run slow under load. Use a dedicated hardware timer with enough bits as the system timer.");
+#endif
   // Initialize semaphore with initial count 0 and limit 1.
   int ret = k_sem_init(&self->sem, 0, 1);
   if (ret != 0) {
