@@ -6,11 +6,58 @@
 
 #include <reactor-uc/timer.h>
 
+#include <stdio.h>
+
 #define NEIGHBOR_INDEX_SELF -1
 
 #ifndef TRANSIENT_WAIT_TIME
 #define TRANSIENT_WAIT_TIME MSEC(250)
 #endif
+
+/** Neighbor indices listed in the periodic "still not connected" / "request not sent" summary lines. */
+#ifndef STARTUP_REPORT_MAX_IDS
+#define STARTUP_REPORT_MAX_IDS 8
+#endif
+
+/**
+ * Handshake requests are retried with exponential backoff: the first retry after STARTUP_HANDSHAKE_RETRY_MIN, every
+ * further one after twice the previous interval, at most STARTUP_HANDSHAKE_RETRY_MAX. Each interval is randomized to
+ * [interval / 2, interval], so that federates that start at the same time do not retry in lock-step. With a fixed
+ * 250 ms interval, every connected neighbor of a hub sends 4 requests/s for as long as the hub does not answer; when
+ * the hub is overloaded (Metronome, n = 118: ~55 requests/s handled), the retries only lengthen its queue.
+ */
+#ifndef STARTUP_HANDSHAKE_RETRY_MIN
+#define STARTUP_HANDSHAKE_RETRY_MIN MSEC(250)
+#endif
+#ifndef STARTUP_HANDSHAKE_RETRY_MAX
+#define STARTUP_HANDSHAKE_RETRY_MAX SEC(4)
+#endif
+
+/**
+ * Pseudo-random number for the retry jitter (xorshift32). Seeded from the physical clock at the first use, which
+ * differs between federates (boot and connect times), so no platform random source is needed.
+ */
+static uint32_t StartupCoordinator_random(StartupCoordinator* self) {
+  if (self->random_state == 0) {
+    instant_t now = self->env->get_physical_time(self->env);
+    self->random_state = (uint32_t)now ^ (uint32_t)(now >> 32) ^ 0x9E3779B9U;
+    if (self->random_state == 0) {
+      self->random_state = 1;
+    }
+  }
+  uint32_t state = self->random_state;
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  self->random_state = state;
+  return state;
+}
+
+/** A random time in [interval / 2, interval]. */
+static interval_t StartupCoordinator_jitter(StartupCoordinator* self, interval_t interval) {
+  interval_t half = interval / 2;
+  return half + (interval_t)(StartupCoordinator_random(self) % (uint32_t)(half / USEC(1) + 1)) * USEC(1);
+}
 
 /**
  * @brief Open connections to all neighbors. This function will block until all connections are established.
@@ -19,8 +66,10 @@ static lf_ret_t StartupCoordinator_connect_to_neighbors_blocking(StartupCoordina
   FederatedEnvironment* env_fed = (FederatedEnvironment*)self->env;
   validate(self->state == StartupCoordinationState_UNINITIALIZED);
   self->state = StartupCoordinationState_CONNECTING;
-  LF_DEBUG(FED, "%s connecting to %zu federated peers", self->env->main->name, env_fed->net_bundles_size);
+  LF_INFO(FED, "Startup: connecting to %zu federated peers", env_fed->net_bundles_size);
   lf_ret_t ret;
+  instant_t connect_start = self->env->get_physical_time(self->env);
+  instant_t next_report = connect_start + SEC(5);
 
   // Open all connections.
   for (size_t i = 0; i < env_fed->net_bundles_size; i++) {
@@ -49,13 +98,42 @@ static lf_ret_t StartupCoordinator_connect_to_neighbors_blocking(StartupCoordina
       }
     }
     if (!all_connected) {
+      // While we wait here, no system event (e.g. clock sync) is handled. Report which neighbors are missing, so a
+      // federate stuck in this loop can be told apart from one stuck later in the startup.
+      // One summary line per report period, not one line per missing neighbor: on a hub with 118 neighbors the
+      // per-neighbor lines overflowed the log buffer every period and, sent over the network log backend, competed
+      // with the connect traffic.
+      instant_t now = self->env->get_physical_time(self->env);
+      if (now >= next_report) {
+        char missing[STARTUP_REPORT_MAX_IDS * 6 + 8];
+        size_t missing_len = 0;
+        size_t num_missing = 0;
+        missing[0] = '\0';
+        for (size_t i = 0; i < self->num_neighbours; i++) {
+          NetworkChannel* chan = env_fed->net_bundles[i]->net_channel;
+          if (!chan->is_connected(chan)) {
+            if (num_missing < STARTUP_REPORT_MAX_IDS) {
+              int written = snprintf(missing + missing_len, sizeof(missing) - missing_len, " %zu", i);
+              if (written > 0 && (size_t)written < sizeof(missing) - missing_len) {
+                missing_len += (size_t)written;
+              }
+            } else if (num_missing == STARTUP_REPORT_MAX_IDS) {
+              (void)snprintf(missing + missing_len, sizeof(missing) - missing_len, " ...");
+            }
+            num_missing++;
+          }
+        }
+        LF_WARN(FED, "Startup: still not connected to %zu of %zu neighbors after " PRINTF_TIME " ms:%s", num_missing,
+                self->num_neighbours, (now - connect_start) / MSEC(1), missing);
+        next_report = now + SEC(5);
+      }
       // This will release the critical section and allow other tasks to run.
       self->env->wait_until(self->env, self->env->get_physical_time(self->env) + wait_before_retry);
     }
   }
 
-  LF_DEBUG(FED, "%s Established connection to all %zu federated peers", self->env->main->name,
-           env_fed->net_bundles_size);
+  LF_INFO(FED, "Startup: connected to all %zu federated peers after " PRINTF_TIME " ms", env_fed->net_bundles_size,
+          (self->env->get_physical_time(self->env) - connect_start) / MSEC(1));
   self->state = StartupCoordinationState_HANDSHAKING;
   return LF_OK;
 }
@@ -83,16 +161,28 @@ void StartupCoordinator_schedule_timers_joining(StartupCoordinator* self, Reacto
 static lf_ret_t StartupCoordinator_schedule_system_self_event(StartupCoordinator* self, instant_t time,
                                                               int message_type);
 
-// Arm one handshake-request retry, if one is not already pending.
-static void StartupCoordinator_arm_handshake_retry(StartupCoordinator* self) {
+// Arm one handshake-request retry, if one is not already pending. Returns the delay of the retry (0 if none was
+// armed). Every armed retry doubles the interval of the next one (exponential backoff, see
+// STARTUP_HANDSHAKE_RETRY_MIN).
+static interval_t StartupCoordinator_arm_handshake_retry(StartupCoordinator* self) {
   if (self->handshake_retry_pending) {
     LF_DEBUG(FED, "Handshake retry already pending; not arming another");
-    return;
+    return 0;
   }
-  if (StartupCoordinator_schedule_system_self_event(self, self->env->get_physical_time(self->env) + MSEC(250),
+  if (self->handshake_retry_interval < STARTUP_HANDSHAKE_RETRY_MIN) {
+    self->handshake_retry_interval = STARTUP_HANDSHAKE_RETRY_MIN;
+  }
+  interval_t delay = StartupCoordinator_jitter(self, self->handshake_retry_interval);
+  if (StartupCoordinator_schedule_system_self_event(self, self->env->get_physical_time(self->env) + delay,
                                                     StartupCoordination_startup_handshake_request_tag) == LF_OK) {
     self->handshake_retry_pending = true;
+    self->handshake_retry_interval *= 2;
+    if (self->handshake_retry_interval > STARTUP_HANDSHAKE_RETRY_MAX) {
+      self->handshake_retry_interval = STARTUP_HANDSHAKE_RETRY_MAX;
+    }
+    return delay;
   }
+  return 0;
 }
 
 /** Schedule a system-event with `self` as the origin for some future time. */
@@ -156,6 +246,9 @@ static void StartupCoordinator_handle_startup_handshake_request(StartupCoordinat
     switch (self->state) {
     case StartupCoordinationState_HANDSHAKING: {
       bool all_responded = true;
+      size_t num_not_sent = 0;
+      size_t first_not_sent = 0;
+      lf_ret_t first_error = LF_OK;
       for (size_t i = 0; i < self->num_neighbours; i++) {
         FederateMessage* msg = &env_fed->net_bundles[i]->send_msg;
         NetworkChannel* chan = env_fed->net_bundles[i]->net_channel;
@@ -168,7 +261,11 @@ static void StartupCoordinator_handle_startup_handshake_request(StartupCoordinat
           // happening. The retry will re-arm if necessary.
           ret = chan->send_blocking(chan, msg);
           if (ret != LF_OK) {
-            LF_WARN(FED, "Handshake request to neighbor %zu not sent (%d); retrying in 250 ms", i, ret);
+            if (num_not_sent == 0) {
+              first_not_sent = i;
+              first_error = ret;
+            }
+            num_not_sent++;
           }
         }
       }
@@ -181,7 +278,14 @@ static void StartupCoordinator_handle_startup_handshake_request(StartupCoordinat
       // normal case rather than an edge case. Keep asking until every neighbor has
       // answered.
       if (!all_responded) {
-        StartupCoordinator_arm_handshake_retry(self);
+        interval_t delay = StartupCoordinator_arm_handshake_retry(self);
+        // One line per round (not per neighbor, see the connect loop).
+        if (num_not_sent > 0) {
+          LF_WARN(FED,
+                  "Handshake request not sent to %zu of %zu neighbors (first: %zu, error %d); retrying in " PRINTF_TIME
+                  " ms",
+                  num_not_sent, self->num_neighbours, first_not_sent, (int)first_error, delay / MSEC(1));
+        }
       }
       break;
     }
@@ -243,6 +347,10 @@ static void StartupCoordinator_handle_startup_handshake_response(StartupCoordina
              payload->neighbor_index);
     break;
   case StartupCoordinationState_HANDSHAKING: {
+    if (!self->neighbor_state[payload->neighbor_index].handshake_response_received) {
+      LF_DEBUG(FED, "Startup: handshake response from neighbor %d (its state %d)", payload->neighbor_index,
+               (int)payload->msg.message.startup_handshake_response.state);
+    }
     self->neighbor_state[payload->neighbor_index].handshake_response_received = true;
     self->neighbor_state[payload->neighbor_index].initial_state_of_neighbor =
         payload->msg.message.startup_handshake_response.state;
@@ -258,7 +366,8 @@ static void StartupCoordinator_handle_startup_handshake_response(StartupCoordina
     }
 
     if (all_received) {
-      LF_DEBUG(FED, "Handshake completed with %zu federated peers", self->num_neighbours);
+      LF_INFO(FED, "Startup: handshake completed with %zu federated peers, negotiating the start time (%zu rounds)",
+              self->num_neighbours, self->longest_path);
       self->state = StartupCoordinationState_NEGOTIATING;
 
       bool during_startup = true;
@@ -325,8 +434,17 @@ static void send_start_time_proposal(StartupCoordinator* self, instant_t start_t
     self->msg.message.startup_coordination.which_message = StartupCoordination_start_time_proposal_tag;
     self->msg.message.startup_coordination.message.start_time_proposal.time = start_time;
     self->msg.message.startup_coordination.message.start_time_proposal.step = step;
+    // Proposals are not retried by the protocol, so this loops until the send succeeds. Report a send that keeps
+    // failing: the federate then hangs here (handling no system event) and the lock-step negotiation of every other
+    // federate stalls with it.
+    size_t attempts = 0;
     do {
       ret = chan->send_blocking(chan, &self->msg);
+      attempts++;
+      if (ret != LF_OK && (attempts == 1 || attempts % 100 == 0)) {
+        LF_WARN(FED, "Startup: start time proposal (round %d) to neighbor %zu not sent (%d), attempt %zu", step, i,
+                (int)ret, attempts);
+      }
     } while (ret != LF_OK);
   }
 }
@@ -413,8 +531,12 @@ static void StartupCoordinator_handle_start_time_proposal(StartupCoordinator* se
   }
 
   if (iteration_completed) {
-    LF_DEBUG(FED, "Start time negotiation round %d completed. Current start time: " PRINTF_TIME,
-             self->start_time_proposal_step, self->start_time_proposal);
+    // Every 5th round (and the first): enough to see where the lock-step negotiation stalls without flooding the
+    // log (and the network, when logging goes over syslog) with longest_path lines per federate.
+    if (self->start_time_proposal_step == 1 || self->start_time_proposal_step % 5 == 0) {
+      LF_INFO(FED, "Startup: negotiation round %" PRIu32 " of %zu completed", self->start_time_proposal_step,
+              self->longest_path);
+    }
     if (self->start_time_proposal_step == self->longest_path) {
       LF_INFO(FED, "Start time negotiation completed. Starting at " PRINTF_TIME, self->start_time_proposal);
       self->state = StartupCoordinationState_RUNNING;
@@ -618,9 +740,11 @@ static void StartupCoordinator_handle_system_event(SystemEventHandler* _self, Sy
 }
 
 void StartupCoordinator_start(StartupCoordinator* self) {
-  // Default behavior when clock-sync is enabled: start with a handshake request.
-  StartupCoordinator_schedule_system_self_event(self, self->env->get_physical_time(self->env) + MSEC(250),
-                                                StartupCoordination_startup_handshake_request_tag);
+  // Default behavior when clock-sync is enabled: start with a handshake request (randomized, so that federates that
+  // connected at the same time do not send their requests at the same time).
+  StartupCoordinator_schedule_system_self_event(
+      self, self->env->get_physical_time(self->env) + StartupCoordinator_jitter(self, STARTUP_HANDSHAKE_RETRY_MIN),
+      StartupCoordination_startup_handshake_request_tag);
 }
 
 void StartupCoordinator_ctor(StartupCoordinator* self, Environment* env, NeighborState* neighbor_state,
@@ -632,6 +756,8 @@ void StartupCoordinator_ctor(StartupCoordinator* self, Environment* env, Neighbo
   self->longest_path = longest_path;
   self->state = StartupCoordinationState_UNINITIALIZED;
   self->handshake_retry_pending = false;
+  self->handshake_retry_interval = STARTUP_HANDSHAKE_RETRY_MIN;
+  self->random_state = 0;
   self->neighbor_state = neighbor_state;
   self->num_neighbours = num_neighbors;
   self->longest_path = longest_path;
