@@ -318,7 +318,18 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
   lf_ret_t ret;
   int src_neighbor = payload->neighbor_index;
   if (src_neighbor == NEIGHBOR_INDEX_SELF) {
-    if (self->master_neighbor_index >= 0) {
+    // Send nothing before our startup handshake is complete, i.e. before every neighbor answered our handshake
+    // request: a neighbor that has not answered may still be connecting to its other neighbors and handles no
+    // system events, so it could not answer, and our requests (sent every period) would only fill its event pool.
+    // A hub with 118 neighbors got ~67 such messages/s while connecting (Metronome, n = 118).
+    StartupCoordinator* startup = env_fed->startup_coordinator;
+    bool startup_handshake_done = true;
+    if (startup != NULL && startup->state < StartupCoordinationState_NEGOTIATING) {
+      startup_handshake_done = false;
+    }
+    if (!startup_handshake_done) {
+      LF_DEBUG(CLOCK_SYNC, "Startup handshake not complete yet, no clock-sync request this round");
+    } else if (self->master_neighbor_index >= 0) {
       LF_DEBUG(CLOCK_SYNC, "Sending out ReguestSync to master neighbor %d", self->master_neighbor_index);
       FederatedConnectionBundle* bundle = env_fed->net_bundles[self->master_neighbor_index];
       NetworkChannel* chan = bundle->net_channel;
