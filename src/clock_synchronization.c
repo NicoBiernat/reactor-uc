@@ -10,6 +10,11 @@
 #define NEIGHBOR_INDEX_UNKNOWN -2
 #define NUM_RESERVED_EVENTS 2 // There is 1 periodic event, but it is rescheduled before it is freed so we need 2.
 
+// Messages dropped because the event pool is full are reported at most once per period (count since the last report).
+// One warning per message overloaded a hub: 118 neighbors sent ~67 messages/s while the hub was still connecting (no
+// system events handled, so the pool stayed full), and every warning cost ~9 ms CPU in the net log backend.
+#define DROP_REPORT_PERIOD SEC(5)
+
 static void ClockSynchronization_correct_clock(ClockSynchronization* self, ClockSyncTimestamps* timestamps) {
   LF_DEBUG(CLOCK_SYNC, "Correcting clock. T1=" PRINTF_TIME " T2=" PRINTF_TIME " T3=" PRINTF_TIME " T4=" PRINTF_TIME,
            timestamps->t1, timestamps->t2, timestamps->t3, timestamps->t4);
@@ -182,7 +187,13 @@ static void ClockSynchronization_handle_message_callback(ClockSynchronization* s
       validate(false); // This should not be possible.
     }
   } else {
-    LF_WARN(CLOCK_SYNC, "Failed to allocate payload for clock-sync system event. %i ", ret);
+    self->dropped_messages++;
+    if (tag.time >= self->next_drop_report) {
+      LF_WARN(CLOCK_SYNC, "Event pool full: dropped %" PRIu32 " clock-sync messages (last from neighbor %zu, error %d)",
+              self->dropped_messages, bundle_idx, (int)ret);
+      self->dropped_messages = 0;
+      self->next_drop_report = tag.time + DROP_REPORT_PERIOD;
+    }
   }
 }
 
@@ -412,6 +423,8 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
   self->handle_message_callback = ClockSynchronization_handle_message_callback;
   self->super.handle = ClockSynchronization_handle_system_event;
   self->period = period;
+  self->dropped_messages = 0;
+  self->next_drop_report = 0;
 
   EventPayloadPool_ctor(&self->super.payload_pool, (char*)payload_buf, payload_used_buf, payload_size,
                         payload_buf_capacity, NUM_RESERVED_EVENTS);

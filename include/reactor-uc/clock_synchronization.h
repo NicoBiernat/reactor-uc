@@ -55,6 +55,8 @@ struct ClockSynchronization {
   interval_t period;              // The period between sync request messages are sent to the neighbor master.
   ClockSyncTimestamps timestamps; // The timestamps used to compute clock offset.
   ClockServo servo;               // The PID controller
+  uint32_t dropped_messages;      // Incoming messages dropped since the last report (event pool full)
+  instant_t next_drop_report;     // Earliest physical time of the next report of dropped messages
   void (*handle_message_callback)(ClockSynchronization* self, const ClockSyncMessage* msg, size_t bundle_idx);
 };
 
