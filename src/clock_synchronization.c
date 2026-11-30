@@ -11,6 +11,11 @@
 #define NEIGHBOR_INDEX_UNKNOWN -2
 #define NUM_RESERVED_EVENTS 2 // There is 1 periodic event, but it is rescheduled before it is freed so we need 2.
 
+// Messages dropped because the event pool is full are reported at most once per period (count since the last report).
+// One warning per message overloaded a hub: 118 neighbors sent ~67 messages/s while the hub was still connecting (no
+// system events handled, so the pool stayed full), and every warning cost ~9 ms CPU in the net log backend.
+#define DROP_REPORT_PERIOD SEC(5)
+
 __attribute__((weak)) void lf_clock_sync_round_observed(Environment* env, const ClockSyncRound* round) {
   (void)env;
   (void)round;
@@ -212,8 +217,14 @@ static void ClockSynchronization_handle_message_callback(ClockSynchronization* s
       validate(false); // This should not be possible.
     }
   } else {
-    LF_WARN(CLOCK_SYNC, "Failed to allocate payload for clock-sync system event. %i ", ret);
     lf_runtime_event_observed(self->env, RUNTIME_EVENT_CLOCK_SYNC_MSG_DROPPED);
+    self->dropped_messages++;
+    if (tag.time >= self->next_drop_report) {
+      LF_WARN(CLOCK_SYNC, "Event pool full: dropped %" PRIu32 " clock-sync messages (last from neighbor %zu, error %d)",
+              self->dropped_messages, bundle_idx, (int)ret);
+      self->dropped_messages = 0;
+      self->next_drop_report = tag.time + DROP_REPORT_PERIOD;
+    }
   }
 }
 
@@ -347,7 +358,18 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
   lf_ret_t ret;
   int src_neighbor = payload->neighbor_index;
   if (src_neighbor == NEIGHBOR_INDEX_SELF) {
-    if (self->master_neighbor_index >= 0) {
+    // Send nothing before our startup handshake is complete, i.e. before every neighbor answered our handshake
+    // request: a neighbor that has not answered may still be connecting to its other neighbors and handles no
+    // system events, so it could not answer, and our requests (sent every period) would only fill its event pool.
+    // A hub with 118 neighbors got ~67 such messages/s while connecting (Metronome, n = 118).
+    StartupCoordinator* startup = env_fed->startup_coordinator;
+    bool startup_handshake_done = true;
+    if (startup != NULL && startup->state < StartupCoordinationState_NEGOTIATING) {
+      startup_handshake_done = false;
+    }
+    if (!startup_handshake_done) {
+      LF_DEBUG(CLOCK_SYNC, "Startup handshake not complete yet, no clock-sync request this round");
+    } else if (self->master_neighbor_index >= 0) {
       LF_DEBUG(CLOCK_SYNC, "Sending out ReguestSync to master neighbor %d", self->master_neighbor_index);
       FederatedConnectionBundle* bundle = env_fed->net_bundles[self->master_neighbor_index];
       NetworkChannel* chan = bundle->net_channel;
@@ -456,6 +478,8 @@ void ClockSynchronization_ctor(ClockSynchronization* self, Environment* env, Nei
   self->handle_message_callback = ClockSynchronization_handle_message_callback;
   self->super.handle = ClockSynchronization_handle_system_event;
   self->period = period;
+  self->dropped_messages = 0;
+  self->next_drop_report = 0;
 
   EventPayloadPool_ctor(&self->super.payload_pool, (char*)payload_buf, payload_used_buf, payload_size,
                         payload_buf_capacity, NUM_RESERVED_EVENTS);
