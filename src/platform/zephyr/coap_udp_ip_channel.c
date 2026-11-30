@@ -222,6 +222,26 @@ static void _CoapUdpIpChannel_set_state_locked(CoapUdpIpChannel* self, NetworkCh
   }
 }
 
+/**
+ * Must be called with coap_lock held. Delay before the next connect attempt of @p self after a failed connect or a
+ * lost connection: COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS, doubled with every failed attempt since the last successful
+ * connect, at most COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS, randomized to [delay / 2, delay] so that the peers of a
+ * hub do not reconnect in lock-step.
+ */
+static uint32_t _CoapUdpIpChannel_reconnect_delay_locked(CoapUdpIpChannel* self) {
+  uint32_t delay = COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+  for (uint8_t i = 0; i < self->connect_failures && delay < COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS; i++) {
+    delay *= 2;
+  }
+  if (delay > COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS) {
+    delay = COAP_UDP_IP_CHANNEL_RECONNECT_MAX_DELAY_MS;
+  }
+  if (self->connect_failures < UINT8_MAX) {
+    self->connect_failures++;
+  }
+  return delay / 2 + sys_rand32_get() % (delay / 2 + 1);
+}
+
 static bool _CoapUdpIpChannel_needs_connect_locked(const CoapUdpIpChannel* self) {
   if (self->tx_kind != COAP_REQUEST_NONE) {
     return false;
@@ -374,12 +394,13 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
     COAP_UDP_IP_CHANNEL_DEBUG("Connect response: %d", reset ? -1 : code);
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       if (success) {
+        self->connect_failures = 0;
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTED);
       } else {
         COAP_UDP_IP_CHANNEL_WARN("Connect failed (%d) => try again", reset ? -1 : code);
         coap_total_stats.connect_failed++;
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
-        self->tx_deadline_ms = k_uptime_get_32() + COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+        self->tx_deadline_ms = k_uptime_get_32() + _CoapUdpIpChannel_reconnect_delay_locked(self);
       }
     }
     return 0;
@@ -397,7 +418,7 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
       COAP_UDP_IP_CHANNEL_ERR("Message was rejected (%d) => lost connection", reset ? -1 : code);
       if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
-        self->tx_deadline_ms = k_uptime_get_32(); // reconnect right away
+        self->tx_deadline_ms = k_uptime_get_32() + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
       }
       return 0;
     }
@@ -466,7 +487,7 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
     coap_total_stats.connect_failed++;
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
-      self->tx_deadline_ms = now + COAP_UDP_IP_CHANNEL_RECONNECT_DELAY_MS;
+      self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self);
     }
     break;
   case COAP_REQUEST_DISCONNECT:
@@ -480,7 +501,7 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
     COAP_UDP_IP_CHANNEL_ERR("Message was not acknowledged => lost connection");
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
-      self->tx_deadline_ms = now; // reconnect right away
+      self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
     }
     break;
   default:
@@ -559,6 +580,22 @@ static int _CoapUdpIpChannel_next_due_locked(struct sockaddr* remote, int32_t* w
   return 0;
 }
 
+/**
+ * Handle every datagram that is waiting in the client socket (ACKs and responses), without blocking. Called between
+ * the sends of the client thread, too: with many requests in flight (a hub with 118 neighbors), sending everything that
+ * is due first kept the ACKs unread in the socket for seconds; they held all RX packets, the driver dropped every other
+ * frame, and new retransmissions became due faster than the loop sent them (Metronome, n = 118).
+ */
+static void _CoapUdpIpChannel_client_drain_socket(uint8_t* rx, size_t rx_size) {
+  struct sockaddr from;
+  socklen_t from_len = sizeof(from);
+  int len;
+  while ((len = zsock_recvfrom(coap_sock, rx, rx_size, ZSOCK_MSG_DONTWAIT, &from, &from_len)) > 0) {
+    _CoapUdpIpChannel_handle_datagram(rx, len, &from);
+    from_len = sizeof(from);
+  }
+}
+
 static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
   (void)p1;
   (void)p2;
@@ -566,7 +603,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
   uint8_t rx[COAP_UDP_IP_CHANNEL_RX_SIZE];
 
   while (true) {
-    // Send everything that is due
+    // Send everything that is due, and handle the ACKs that arrived in between
     int32_t wait_ms;
     struct sockaddr remote;
     while (true) {
@@ -580,6 +617,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
         continue;
       }
       (void)_CoapUdpIpChannel_send_packet(coap_client_tx_buf, len, &remote);
+      _CoapUdpIpChannel_client_drain_socket(rx, sizeof(rx));
     }
 
     // Wait for ACKs, a wake-up or the next deadline
@@ -598,13 +636,7 @@ static void _CoapUdpIpChannel_client_thread(void* p1, void* p2, void* p3) {
       (void)zvfs_eventfd_read(coap_wake_fd, &value);
     }
     if (fds[0].revents & ZSOCK_POLLIN) {
-      struct sockaddr from;
-      socklen_t from_len = sizeof(from);
-      int len;
-      while ((len = zsock_recvfrom(coap_sock, rx, sizeof(rx), ZSOCK_MSG_DONTWAIT, &from, &from_len)) > 0) {
-        _CoapUdpIpChannel_handle_datagram(rx, len, &from);
-        from_len = sizeof(from);
-      }
+      _CoapUdpIpChannel_client_drain_socket(rx, sizeof(rx));
     }
   }
 }
@@ -795,8 +827,8 @@ static bool _CoapUdpIpChannel_init_globals(int family) {
   }
 
   k_thread_create(&coap_client_thread, coap_client_stack, K_THREAD_STACK_SIZEOF(coap_client_stack),
-                  _CoapUdpIpChannel_client_thread, NULL, NULL, NULL,
-                  K_PRIO_PREEMPT(COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY), 0, K_NO_WAIT);
+                  _CoapUdpIpChannel_client_thread, NULL, NULL, NULL, COAP_UDP_IP_CHANNEL_CLIENT_THREAD_PRIORITY, 0,
+                  K_NO_WAIT);
   k_thread_name_set(&coap_client_thread, "lf_coap_client");
 
   COAP_UDP_IP_CHANNEL_INFO("Initialized: send queue of %d messages per channel, max message size %d bytes, "
@@ -1085,6 +1117,7 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
   self->tx_mid = 0;
   self->tx_timeout_ms = 0;
   self->tx_deadline_ms = 0;
+  self->connect_failures = 0;
   self->queue_head = 0;
   self->queue_count = 0;
   self->last_rx_mid_valid = false;
