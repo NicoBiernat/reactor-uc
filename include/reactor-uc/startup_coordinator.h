@@ -54,6 +54,9 @@ struct StartupCoordinator {
   instant_t start_time_proposal;
   // True while a handshake-request retry is already on the system-event queue.
   bool handshake_retry_pending;
+  // Interval of the next handshake-request retry (exponential backoff, see STARTUP_HANDSHAKE_RETRY_MIN).
+  interval_t handshake_retry_interval;
+  uint32_t random_state; // xorshift32 state for the retry jitter (0: not seeded yet)
   JoiningPolicy joining_policy;
   void (*handle_message_callback)(StartupCoordinator* self, const StartupCoordination* msg, size_t bundle_idx);
   lf_ret_t (*connect_to_neighbors_blocking)(StartupCoordinator* self);
