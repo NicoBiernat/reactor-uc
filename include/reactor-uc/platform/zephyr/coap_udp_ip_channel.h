@@ -238,4 +238,9 @@ typedef struct {
 /** Copy the counters of all CoAP channels of this node (see CoapUdpIpChannelTotalStats) into @p stats. */
 void CoapUdpIpChannel_get_total_stats(CoapUdpIpChannelTotalStats* stats);
 
+#if COAP_UDP_IP_CHANNEL_STATS
+/** Print two COAPMON lines with the channel states and node-wide counters (temporary startup diagnostics). */
+void CoapUdpIpChannel_log_summary(void);
+#endif
+
 #endif // REACTOR_UC_ZEPHYR_COAP_UDP_IP_CHANNEL_H

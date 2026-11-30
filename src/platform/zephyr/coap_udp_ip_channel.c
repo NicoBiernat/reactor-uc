@@ -101,6 +101,16 @@ static K_THREAD_STACK_DEFINE(coap_client_stack, COAP_UDP_IP_CHANNEL_CLIENT_STACK
 static uint8_t coap_client_tx_buf[COAP_UDP_IP_CHANNEL_PACKET_SIZE];
 
 #if COAP_UDP_IP_CHANNEL_STATS
+// Node-wide counters for CoapUdpIpChannel_log_summary (protected by coap_lock). Temporary diagnostics for the
+// startup of large stars (Metronome n = 118): does the hub's server keep answering, do connects succeed?
+static uint32_t coap_stat_connect_sent;   // /connect requests sent (first transmissions)
+static uint32_t coap_stat_connect_ok;     // /connect answered with success
+static uint32_t coap_stat_connect_failed; // /connect rejected or timed out
+static uint32_t coap_stat_lost;           // channels that lost their connection (message not ACKed or rejected)
+static uint32_t coap_stat_client_rx;      // datagrams (ACKs/resets) received on the client socket
+static uint32_t coap_stat_server_connect; // /connect requests handled by our server
+static uint32_t coap_stat_server_message; // /message requests handled by our server (incl. duplicates)
+
 static uint32_t _CoapUdpIpChannel_us_since(int64_t ticks) {
   uint64_t us = k_ticks_to_us_floor64((uint64_t)(k_uptime_ticks() - ticks));
   return us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
@@ -394,9 +404,15 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
     COAP_UDP_IP_CHANNEL_DEBUG("Connect response: %d", reset ? -1 : code);
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       if (success) {
+#if COAP_UDP_IP_CHANNEL_STATS
+        coap_stat_connect_ok++;
+#endif
         self->connect_failures = 0;
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTED);
       } else {
+#if COAP_UDP_IP_CHANNEL_STATS
+        coap_stat_connect_failed++;
+#endif
         COAP_UDP_IP_CHANNEL_WARN("Connect failed (%d) => try again", reset ? -1 : code);
         coap_total_stats.connect_failed++;
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
@@ -417,6 +433,9 @@ static int _CoapUdpIpChannel_handle_answer_locked(CoapUdpIpChannel* self, bool r
 #endif
       COAP_UDP_IP_CHANNEL_ERR("Message was rejected (%d) => lost connection", reset ? -1 : code);
       if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
+#if COAP_UDP_IP_CHANNEL_STATS
+        coap_stat_lost++;
+#endif
         _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
         self->tx_deadline_ms = k_uptime_get_32() + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
       }
@@ -457,6 +476,9 @@ static void _CoapUdpIpChannel_handle_datagram(const uint8_t* buf, int len, const
   struct sockaddr remote = {0};
   int next_len = 0;
   k_mutex_lock(&coap_lock, K_FOREVER);
+#if COAP_UDP_IP_CHANNEL_STATS
+  coap_stat_client_rx++;
+#endif
   CoapUdpIpChannel* self = _CoapUdpIpChannel_find_by_addr_locked(from);
   if (self != NULL) {
     if (self->tx_kind != COAP_REQUEST_NONE && self->tx_mid == mid) {
@@ -485,6 +507,9 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
   case COAP_REQUEST_CONNECT:
     COAP_UDP_IP_CHANNEL_DEBUG("Connect timed out");
     coap_total_stats.connect_failed++;
+#if COAP_UDP_IP_CHANNEL_STATS
+    coap_stat_connect_failed++;
+#endif
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS) {
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_FAILED);
       self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self);
@@ -500,6 +525,9 @@ static void _CoapUdpIpChannel_handle_timeout_locked(CoapUdpIpChannel* self, uint
 #endif
     COAP_UDP_IP_CHANNEL_ERR("Message was not acknowledged => lost connection");
     if (self->state == NETWORK_CHANNEL_STATE_CONNECTED) {
+#if COAP_UDP_IP_CHANNEL_STATS
+      coap_stat_lost++;
+#endif
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_LOST_CONNECTION);
       self->tx_deadline_ms = now + _CoapUdpIpChannel_reconnect_delay_locked(self); // reconnect soon
     }
@@ -560,6 +588,9 @@ static int _CoapUdpIpChannel_next_due_locked(struct sockaddr* remote, int32_t* w
         continue; // a finished connect request frees a place (handled in this thread, which then scans again)
       }
       COAP_UDP_IP_CHANNEL_DEBUG("Sending connect request");
+#if COAP_UDP_IP_CHANNEL_STATS
+      coap_stat_connect_sent++;
+#endif
       _CoapUdpIpChannel_set_state_locked(self, NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS);
       len = _CoapUdpIpChannel_start_request_locked(self, COAP_REQUEST_CONNECT, coap_client_tx_buf);
     }
@@ -655,6 +686,9 @@ static int _CoapUdpIpChannel_server_connect_handler(struct coap_resource* resour
   int code;
 
   k_mutex_lock(&coap_lock, K_FOREVER);
+#if COAP_UDP_IP_CHANNEL_STATS
+  coap_stat_server_connect++;
+#endif
   CoapUdpIpChannel* self = _CoapUdpIpChannel_find_by_addr_locked(addr);
   if (self == NULL) {
     COAP_UDP_IP_CHANNEL_ERR("Server connect handler: Client has unknown IP address");
@@ -707,6 +741,9 @@ static int _CoapUdpIpChannel_server_message_handler(struct coap_resource* resour
 #endif
 
   k_mutex_lock(&coap_lock, K_FOREVER);
+#if COAP_UDP_IP_CHANNEL_STATS
+  coap_stat_server_message++;
+#endif
   CoapUdpIpChannel* self = _CoapUdpIpChannel_find_by_addr_locked(addr);
   if (self == NULL) {
     k_mutex_unlock(&coap_lock);
@@ -1094,6 +1131,66 @@ static void CoapUdpIpChannel_free(NetworkChannel* untyped_self) {
                            st.rx_handler_us[5], st.rx_handler_max_us);
 #endif
 }
+
+#if COAP_UDP_IP_CHANNEL_STATS
+void CoapUdpIpChannel_log_summary(void) {
+  if (!coap_globals_initialized || _lf_environment == NULL) {
+    return;
+  }
+  // Channel states and node-wide sums of the per-channel counters (all counters are cumulative since boot).
+  uint32_t n_conn = 0, n_progress = 0, n_down = 0, n_closed = 0, queued = 0, max_queued = 0;
+  uint32_t sent_con = 0, retx = 0, acked = 0, failed = 0, dropped = 0, late = 0, rx_con = 0, rx_dup = 0;
+  uint32_t ack_max = 0, wait_max = 0, rx_handler_max = 0;
+  k_mutex_lock(&coap_lock, K_FOREVER);
+  for (size_t i = 0; i < _CoapUdpIpChannel_num_bundles(); i++) {
+    CoapUdpIpChannel* ch = _CoapUdpIpChannel_of_bundle(i);
+    if (ch == NULL) {
+      continue;
+    }
+    switch (ch->state) {
+    case NETWORK_CHANNEL_STATE_CONNECTED:
+      n_conn++;
+      break;
+    case NETWORK_CHANNEL_STATE_CONNECTION_IN_PROGRESS:
+      n_progress++;
+      break;
+    case NETWORK_CHANNEL_STATE_CLOSED:
+      n_closed++;
+      break;
+    default:
+      n_down++;
+      break;
+    }
+    queued += ch->queue_count;
+    max_queued = ch->queue_count > max_queued ? ch->queue_count : max_queued;
+    const CoapUdpIpChannelStats* st = &ch->stats;
+    sent_con += st->sent_con;
+    retx += st->retransmissions;
+    acked += st->acked;
+    failed += st->failed;
+    dropped += st->dropped;
+    late += st->late_acks;
+    rx_con += st->rx_con;
+    rx_dup += st->rx_dup;
+    ack_max = st->ack_max_us > ack_max ? st->ack_max_us : ack_max;
+    wait_max = st->wait_max_us > wait_max ? st->wait_max_us : wait_max;
+    rx_handler_max = st->rx_handler_max_us > rx_handler_max ? st->rx_handler_max_us : rx_handler_max;
+  }
+  uint32_t c_sent = coap_stat_connect_sent, c_ok = coap_stat_connect_ok, c_fail = coap_stat_connect_failed;
+  uint32_t c_inflight = coap_connects_in_flight, lost = coap_stat_lost, client_rx = coap_stat_client_rx;
+  uint32_t srv_conn = coap_stat_server_connect, srv_msg = coap_stat_server_message;
+  k_mutex_unlock(&coap_lock);
+
+  // One printk per line, so the deferred log does not interleave it with other lines.
+  printk("COAPMON chan conn=%u prog=%u down=%u closed=%u queued=%u/max%u | connect sent=%u ok=%u fail=%u "
+         "inflight=%u lost=%u\n",
+         n_conn, n_progress, n_down, n_closed, queued, max_queued, c_sent, c_ok, c_fail, c_inflight, lost);
+  printk("COAPMON msg con=%u retx=%u acked=%u failed=%u dropped=%u late=%u client_rx=%u | server connect=%u "
+         "message=%u delivered=%u dup=%u | max ack=%uus wait=%uus handler=%uus\n",
+         sent_con, retx, acked, failed, dropped, late, client_rx, srv_conn, srv_msg, rx_con, rx_dup, ack_max, wait_max,
+         rx_handler_max);
+}
+#endif
 
 void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, int remote_protocol_family) {
   assert(self != NULL);
