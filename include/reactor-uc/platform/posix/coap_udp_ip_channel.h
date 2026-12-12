@@ -23,6 +23,14 @@
  *    in flight as a confirmable request, so at most one message per channel is unacknowledged (keeps the order and
  *    makes duplicate detection by message ID sufficient). Requests to different peers are in flight at the same time,
  *    so a fan-out to many peers is sent at once. send_blocking only waits if the queue of the channel is full.
+ *
+ * TODO (before upstreaming): reactor-uc allocates statically, but libcoap allocates with malloc on POSIX (static pools
+ * exist only for RIOT, Contiki and lwIP): at startup (context, endpoint, resources, the PDU the client parses the
+ * ACKs into), per peer (server session, freed after 300 s idle) and for every incoming request (request and response
+ * PDU). Replace the libcoap server with our own on a second socket: parse the requests with coap_pdu_parse into one
+ * PDU reused like the one of the client and encode the piggybacked ACKs (2.04, 4.00, 4.01, 5.03) by hand. libcoap
+ * then only provides the PDU parser and option encoder, and the only allocation left is that PDU at startup (to be
+ * removed too, e.g. with a static coap_pdu_t from libcoap's internal header or our own parser).
  */
 
 #include "reactor-uc/network_channel.h"
