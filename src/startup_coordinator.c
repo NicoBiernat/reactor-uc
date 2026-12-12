@@ -744,7 +744,13 @@ static void StartupCoordinator_handle_join_time_announcement(const StartupCoordi
 /** Invoked by scheduler when handling any system event destined for StartupCoordinator. */
 static void StartupCoordinator_handle_system_event(SystemEventHandler* _self, SystemEvent* event) {
   StartupCoordinator* self = (StartupCoordinator*)_self;
-  StartupEvent* payload = (StartupEvent*)event->super.payload;
+  // Copy the payload and free its slot before handling it. Handling a proposal can send our next proposal, and a
+  // neighbor's answer to it can arrive before the handler returns; the bound of UcStartupCoordinatorGenerator (two
+  // pending proposals per neighbor) does not count the slot of the message being handled. No handler keeps the
+  // payload after it returns.
+  StartupEvent payload_copy = *(StartupEvent*)event->super.payload;
+  _self->payload_pool.free(&_self->payload_pool, event->super.payload);
+  StartupEvent* payload = &payload_copy;
   if (payload->neighbor_index != NEIGHBOR_INDEX_SELF) {
     // The pending message leaves the pool: the next one of the neighbor is accepted again.
     NeighborState* neighbor = &self->neighbor_state[payload->neighbor_index];
@@ -790,8 +796,6 @@ static void StartupCoordinator_handle_system_event(SystemEventHandler* _self, Sy
     validate(false);
     break;
   }
-
-  _self->payload_pool.free(&_self->payload_pool, event->super.payload);
 }
 
 void StartupCoordinator_start(StartupCoordinator* self) {
