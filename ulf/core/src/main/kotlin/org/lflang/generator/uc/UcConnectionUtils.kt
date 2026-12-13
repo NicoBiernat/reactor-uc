@@ -59,6 +59,9 @@ open class UcGroupedConnection(
 
   val isDelayed = lfConn.isPhysical || !isLogical // We define physical connections as delayed.
 
+  /** Annotated with @lossy: messages may be lost instead of being retransmitted (federated only). */
+  val isLossy = AttributeUtils.isLossy(lfConn)
+
   private var uid: Int = -1
 
   val bankWidth = srcInst?.codeWidth ?: 1

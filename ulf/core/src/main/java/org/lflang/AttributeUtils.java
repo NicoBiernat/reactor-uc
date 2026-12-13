@@ -252,6 +252,14 @@ public class AttributeUtils {
     }
   }
 
+  /**
+   * Return true if the given connection has a {@code @lossy} attribute: its messages may be lost
+   * (sent once, without retransmission) instead of being delivered reliably.
+   */
+  public static boolean isLossy(Connection node) {
+    return findAttributeByName(node, "lossy") != null;
+  }
+
   public static Attribute getLinkAttribute(Connection node) {
     return findAttributeByName(node, "link");
   }
