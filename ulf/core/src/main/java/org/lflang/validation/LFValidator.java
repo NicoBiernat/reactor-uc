@@ -260,6 +260,26 @@ public class LFValidator extends BaseLFValidator {
       return;
     }
     spec.check(this, attr);
+    if (name.equals("lossy")) {
+      checkLossyAttribute(attr);
+    }
+  }
+
+  /** {@code @lossy} applies to connections between federates only. */
+  private void checkLossyAttribute(Attribute attr) {
+    var container = attr.eContainer();
+    if (!(container instanceof Connection)) {
+      error("@lossy can only be used on a connection.", attr, Literals.ATTRIBUTE__ATTR_NAME);
+      return;
+    }
+    var top = container.eContainer();
+    if (!(top instanceof Reactor) || !((Reactor) top).isFederated()) {
+      warning(
+          "@lossy has no effect here: it only applies to connections at the top level of a"
+              + " federated reactor.",
+          attr,
+          Literals.ATTRIBUTE__ATTR_NAME);
+    }
   }
 
   private void checkMaxWaitAttribute(Attribute attr) {

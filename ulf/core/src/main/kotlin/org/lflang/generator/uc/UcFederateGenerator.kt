@@ -41,6 +41,14 @@ class UcFederateGenerator(
     if (!connections.areFederatesFullyConnected()) {
       messageReporter.nowhere().error("Federates are not fully connected!")
     }
+    for (conn in connections.getLossyConnectionsOnReliableChannels()) {
+      messageReporter
+          .at(conn.lfConn)
+          .error(
+              "@lossy requires a network channel that can send unreliably (CoapUdpIp or a custom" +
+                  " channel), but this connection uses ${conn.channels.first().getChannelType()}, which always" +
+                  " delivers reliably.")
+    }
   }
 
   fun getMaxNumPendingEvents(): Int {

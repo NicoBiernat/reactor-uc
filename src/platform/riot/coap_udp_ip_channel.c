@@ -108,11 +108,11 @@ static bool _CoapUdpIpChannel_send_coap_message(sock_udp_ep_t* remote, char* pat
 
 static bool _CoapUdpIpChannel_send_coap_message_with_payload(CoapUdpIpChannel* self, sock_udp_ep_t* remote, char* path,
                                                              gcoap_resp_handler_t resp_handler,
-                                                             const FederateMessage* message) {
+                                                             const FederateMessage* message, bool confirmable) {
   coap_pkt_t pdu;
 
   gcoap_req_init(&pdu, &self->write_buffer[0], CONFIG_GCOAP_PDU_BUF_SIZE, COAP_POST, path);
-  coap_hdr_set_type(pdu.hdr, COAP_TYPE_CON);
+  coap_hdr_set_type(pdu.hdr, confirmable ? COAP_TYPE_CON : COAP_TYPE_NON);
 
   coap_opt_add_format(&pdu, COAP_FORMAT_TEXT);
   ssize_t len = coap_opt_finish(&pdu, COAP_OPT_FINISH_PAYLOAD);
@@ -320,7 +320,7 @@ static lf_ret_t CoapUdpIpChannel_send_blocking(NetworkChannel* untyped_self, con
   // Send message
   self->send_ack_received = false;
   if (_CoapUdpIpChannel_send_coap_message_with_payload(self, &self->remote, "/message", _client_send_blocking_callback,
-                                                       message)) {
+                                                       message, true)) {
     // Wait until the response handler confirms the ack or times out
     // TODO: Instead of waiting for THIS message to be acked, we should wait for the previous message to be acked.
     while (!self->send_ack_received) {
@@ -332,6 +332,20 @@ static lf_ret_t CoapUdpIpChannel_send_blocking(NetworkChannel* untyped_self, con
     }
   }
 
+  return LF_ERR;
+}
+
+/** Send a non-confirmable (NON) request: no ACK, no retransmission, and no waiting for an earlier message. */
+static lf_ret_t CoapUdpIpChannel_send_unreliable(NetworkChannel* untyped_self, const FederateMessage* message) {
+  COAP_UDP_IP_CHANNEL_DEBUG("Send unreliable");
+  CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
+
+  if (_CoapUdpIpChannel_get_state(self) != NETWORK_CHANNEL_STATE_CONNECTED) {
+    return LF_ERR;
+  }
+  if (_CoapUdpIpChannel_send_coap_message_with_payload(self, &self->remote, "/message", NULL, message, false)) {
+    return LF_OK;
+  }
   return LF_ERR;
 }
 
@@ -422,6 +436,7 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
   self->super.open_connection = CoapUdpIpChannel_open_connection;
   self->super.close_connection = CoapUdpIpChannel_close_connection;
   self->super.send_blocking = CoapUdpIpChannel_send_blocking;
+  self->super.send_unreliable = CoapUdpIpChannel_send_unreliable;
   self->super.register_receive_callback = CoapUdpIpChannel_register_receive_callback;
   self->super.free = CoapUdpIpChannel_free;
 
