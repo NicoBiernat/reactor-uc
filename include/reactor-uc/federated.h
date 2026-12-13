@@ -99,13 +99,16 @@ struct FederatedOutputConnection {
   Connection super; // Inherits from Connection, it wastes some memory but makes for a nicer architecture.
   FederatedConnectionBundle* bundle; // A pointer to the super it is within
   int conn_id;
+  // Annotated with @lossy: the tagged messages are sent with NetworkChannel::send_unreliable (may be lost, never
+  // retransmitted) instead of send_blocking. The receiver handles them like any other message.
+  bool lossy;
   FederatedFlushReactor flush_reactor;
 };
 
 void FederatedConnectionBundle_validate(FederatedConnectionBundle* bundle);
 
 void FederatedOutputConnection_ctor(FederatedOutputConnection* self, Reactor* parent, FederatedConnectionBundle* bundle,
-                                    int conn_id, void* payload_buf, size_t payload_size);
+                                    int conn_id, void* payload_buf, size_t payload_size, bool lossy);
 
 /**
  * @brief A single input connection coming from another federate.

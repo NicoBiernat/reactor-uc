@@ -84,6 +84,19 @@ static void ClockSynchronization_correct_clock(ClockSynchronization* self, Clock
   env_fed->clock.adjust_time(&env_fed->clock, correction);
 }
 
+/**
+ * Send a timing message of a clock-sync round (RequestSync, SyncResponse, DelayRequest, DelayResponse) unreliably if
+ * the channel can. These messages carry the time at which they were sent, so a retransmitted one (or one that waited
+ * behind the reliable messages of the channel) yields a wrong clock offset. A lost one only loses the round.
+ * Priority messages build the clock-sync tree and are always sent reliably.
+ */
+static lf_ret_t ClockSynchronization_send_timing_msg(NetworkChannel* chan, const FederateMessage* msg) {
+  if (chan->send_unreliable != NULL) {
+    return chan->send_unreliable(chan, msg);
+  }
+  return chan->send_blocking(chan, msg);
+}
+
 /** Send our current clock priority to all connected neighbors. */
 static void ClockSynchronization_broadcast_priority(ClockSynchronization* self) {
   lf_ret_t ret;
@@ -251,7 +264,7 @@ static void ClockSynchronization_handle_delay_request(ClockSynchronization* self
   bundle->send_msg.message.clock_sync_msg.message.sync_response.time = event->super.tag.time;
   bundle->send_msg.message.clock_sync_msg.message.sync_response.sequence_number =
       payload->msg.message.delay_request.sequence_number;
-  ret = chan->send_blocking(chan, &bundle->send_msg);
+  ret = ClockSynchronization_send_timing_msg(chan, &bundle->send_msg);
   if (ret != LF_OK) {
     LF_WARN(CLOCK_SYNC, "Failed to send DelayResponse to neighbor %d", src_neighbor);
   }
@@ -281,7 +294,7 @@ static void ClockSynchronization_handle_sync_response(ClockSynchronization* self
   bundle->send_msg.message.clock_sync_msg.which_message = ClockSyncMessage_delay_request_tag;
   bundle->send_msg.message.clock_sync_msg.message.delay_request.sequence_number = self->sequence_number;
   self->timestamps.t3 = self->env->get_physical_time(self->env);
-  ret = chan->send_blocking(chan, &bundle->send_msg);
+  ret = ClockSynchronization_send_timing_msg(chan, &bundle->send_msg);
   if (ret != LF_OK) {
     LF_WARN(CLOCK_SYNC, "Failed to send DelayRequest to neighbor %d. Updating priorities", src_neighbor);
     ClockSynchronization_handle_priority_update(self, src_neighbor, UNKNOWN_PRIORITY);
@@ -314,9 +327,9 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
       bundle->send_msg.which_message = FederateMessage_clock_sync_msg_tag;
       bundle->send_msg.message.clock_sync_msg.which_message = ClockSyncMessage_request_sync_tag;
       bundle->send_msg.message.clock_sync_msg.message.request_sync.sequence_number = ++self->sequence_number;
-      ret = chan->send_blocking(chan, &bundle->send_msg);
+      ret = ClockSynchronization_send_timing_msg(chan, &bundle->send_msg);
       if (ret != LF_OK) {
-        // Deliberately do NOT demote the master here. `send_blocking` reports a failure
+        // Deliberately do NOT demote the master here. A send reports a failure
         // for any transient channel condition, such as a reconnect window or a briefly
         // unreachable peer. Demoting on such an error would drop a perfectly good master
         // and leave this node unsynchronized until it has re-learned the priorities. Keep
@@ -347,7 +360,7 @@ static void ClockSynchronization_handle_request_sync(ClockSynchronization* self,
     bundle->send_msg.message.clock_sync_msg.message.sync_response.time = self->env->get_physical_time(self->env);
     bundle->send_msg.message.clock_sync_msg.message.sync_response.sequence_number =
         payload->msg.message.request_sync.sequence_number;
-    ret = chan->send_blocking(chan, &bundle->send_msg);
+    ret = ClockSynchronization_send_timing_msg(chan, &bundle->send_msg);
     if (ret != LF_OK) {
       LF_WARN(CLOCK_SYNC, "Failed to send SyncResponse to neighbor %d", src_neighbor);
     }

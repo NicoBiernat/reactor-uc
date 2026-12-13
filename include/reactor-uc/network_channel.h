@@ -95,6 +95,19 @@ struct NetworkChannel {
   lf_ret_t (*send_blocking)(NetworkChannel* self, const FederateMessage* message);
 
   /**
+   * @brief Sends a FederateMessage without delivery guarantee: the message is sent once, is never retransmitted
+   * and does not wait behind messages that are sent with @p send_blocking. It may be lost or reordered.
+   *
+   * Used for the tagged messages of connections annotated with @lossy and for the timing messages of
+   * clock synchronization. Startup and shutdown coordination always use @p send_blocking.
+   *
+   * NULL if the channel can only send reliably.
+   *
+   * @return LF_OK if the message was handed to the network, LF_ERR otherwise (e.g. not connected).
+   */
+  lf_ret_t (*send_unreliable)(NetworkChannel* self, const FederateMessage* message);
+
+  /**
    * @brief Register async callback for handling incoming messages from another federate.
    *
    * NOTE: The callback should be non-blocking and should not call @p send_blocking.

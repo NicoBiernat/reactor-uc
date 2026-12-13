@@ -1,6 +1,7 @@
 package org.lflang.generator.uc
 
 import java.util.*
+import org.lflang.AttributeUtils
 import org.lflang.TimeValue
 import org.lflang.allConnections
 import org.lflang.generator.PrependOperator
@@ -115,6 +116,7 @@ class UcConnectionGenerator(
                   it.src.federate == c.src.federate &&
                   it.dest.federate == c.dest.federate &&
                   it.getChannelType() == c.getChannelType() &&
+                  AttributeUtils.isLossy(it.conn) == AttributeUtils.isLossy(c.conn) &&
                   it.src.portIdx == c.src.portIdx
             }
 
@@ -164,6 +166,13 @@ class UcConnectionGenerator(
   }
 
   companion object {
+    /**
+     * Channel types whose runtime implementation can send unreliably (NetworkChannel::send_unreliable).
+     * CUSTOM channels are checked at runtime.
+     */
+    private val UNRELIABLE_CAPABLE_CHANNEL_TYPES =
+        setOf(NetworkChannelType.COAP_UDP_IP, NetworkChannelType.CUSTOM)
+
     private val Connection.delayString
       get(): String = this.delay.orNever().toCCode()
 
@@ -342,9 +351,9 @@ class UcConnectionGenerator(
 
   private fun generateFederatedOutputCtor(conn: UcFederatedGroupedConnection) =
       if (conn.isVoid)
-          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(${reactor.codeType}, ${conn.getUniqueName()}, ${conn.getDestinationConnectionId()});"
+          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(${reactor.codeType}, ${conn.getUniqueName()}, ${conn.getDestinationConnectionId()}, ${conn.isLossy});"
       else
-          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(${reactor.codeType}, ${conn.getUniqueName()}, ${conn.srcPort.type.toText()}, ${conn.getDestinationConnectionId()});"
+          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(${reactor.codeType}, ${conn.getUniqueName()}, ${conn.srcPort.type.toText()}, ${conn.getDestinationConnectionId()}, ${conn.isLossy});"
 
   private fun generateFederatedConnectionSelfStruct(conn: UcFederatedGroupedConnection) =
       if (conn.srcFed == currentFederate) generateFederatedOutputSelfStruct(conn)
@@ -668,6 +677,17 @@ class UcConnectionGenerator(
     val actualLength = breadthFirstSearch(firstEndPoint.first, graph)
     return actualLength.second
   }
+
+  /**
+   * The federated connections of this federate that are annotated with @lossy but go over a channel
+   * that can only deliver reliably. The runtime has no unreliable send for those channels.
+   */
+  fun getLossyConnectionsOnReliableChannels(): List<UcFederatedGroupedConnection> =
+      federatedConnectionBundles
+          .filter { it.networkChannel.type !in UNRELIABLE_CAPABLE_CHANNEL_TYPES }
+          .flatMap { bundle ->
+            bundle.groupedConnections.filter { it.isLossy && it.srcFed == currentFederate }
+          }
 
   fun areFederatesFullyConnected(): Boolean {
     data class Graph(val nodes: Int, val adj: List<Set<Int>>)

@@ -284,6 +284,9 @@ public class AttributeSpec {
     ATTRIBUTE_SPECS_BY_NAME.put(
         "maxwait",
         new AttributeSpec(List.of(new AttrParamSpec(VALUE_ATTR, AttrParamType.TIME, false))));
+    // @lossy: the tagged messages of a federated connection may be lost (sent once, never
+    // retransmitted).
+    ATTRIBUTE_SPECS_BY_NAME.put("lossy", new AttributeSpec(null));
     // @sparse
     ATTRIBUTE_SPECS_BY_NAME.put("sparse", new AttributeSpec(null));
     // @icon("value")
