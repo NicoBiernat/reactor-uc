@@ -8,8 +8,8 @@
  * connected with CoAP channels: every federate runs a CoAP server on UDP port COAP_UDP_IP_CHANNEL_PORT with the
  * resources /connect, /disconnect and /message and talks to its peers with POST requests. Peers are identified by
  * their IP address. The semantics are the ones of the Zephyr channel (see src/platform/zephyr/coap_udp_ip_channel.c):
- * every message is a confirmable (CON) request, except the timing messages of clock-sync rounds, which are
- * non-confirmable (NON).
+ * every message is a confirmable (CON) request, except the ones sent with send_unreliable (the tagged messages of
+ * @lossy connections and the timing messages of clock-sync rounds), which are non-confirmable (NON).
  *
  * Design (see src/platform/posix/coap_udp_ip_channel.c for details):
  *  - Server: one libcoap context with one UDP endpoint and the three resources, shared by all channels.

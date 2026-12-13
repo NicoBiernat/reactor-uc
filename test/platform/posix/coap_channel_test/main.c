@@ -219,17 +219,43 @@ void test_send_multiple_messages_in_order(void) {
   }
 }
 
+void test_send_unreliable_fails_if_not_connected(void) {
+  FederateMessage msg;
+  build_message(&msg, MESSAGE_CONNECTION_ID);
+
+  TEST_ASSERT_NOT_NULL(channel->send_unreliable);
+  TEST_ASSERT_FALSE(channel->is_connected(channel));
+  TEST_ASSERT_EQUAL(LF_ERR, channel->send_unreliable(channel, &msg));
+  TEST_ASSERT_EQUAL(0, received_count);
+}
+
+void test_send_unreliable_delivers_tagged_message(void) {
+  TEST_ASSERT_OK(channel->open_connection(channel));
+  TEST_ASSERT_TRUE(wait_until_connected());
+  channel->register_receive_callback(channel, server_callback_handler, &bundle);
+
+  // A tagged message of a @lossy connection is sent non-confirmable and bypasses the send queue.
+  FederateMessage msg;
+  build_message(&msg, MESSAGE_CONNECTION_ID);
+  TEST_ASSERT_OK(channel->send_unreliable(channel, &msg));
+
+  wait_for_messages(1);
+  TEST_ASSERT_EQUAL(1, received_count);
+  TEST_ASSERT_EQUAL(MESSAGE_CONNECTION_ID, received_conn_ids[0]);
+  TEST_ASSERT_EQUAL_STRING(MESSAGE_CONTENT, received_payload);
+}
+
 void test_clock_sync_message_is_delivered(void) {
   TEST_ASSERT_OK(channel->open_connection(channel));
   TEST_ASSERT_TRUE(wait_until_connected());
   channel->register_receive_callback(channel, server_callback_handler, &bundle);
 
-  // A clock-sync timing message is sent non-confirmable and bypasses the send queue.
+  // The runtime sends the clock-sync timing messages with send_unreliable (non-confirmable).
   FederateMessage msg;
   memset(&msg, 0, sizeof(msg));
   msg.which_message = FederateMessage_clock_sync_msg_tag;
   msg.message.clock_sync_msg.which_message = ClockSyncMessage_sync_response_tag;
-  TEST_ASSERT_OK(channel->send_blocking(channel, &msg));
+  TEST_ASSERT_OK(channel->send_unreliable(channel, &msg));
 
   wait_for_messages(1);
   TEST_ASSERT_EQUAL(1, received_count);
@@ -358,6 +384,8 @@ int main(void) {
   RUN_TEST(test_send_fails_if_not_connected);
   RUN_TEST(test_client_send_and_server_recv);
   RUN_TEST(test_send_multiple_messages_in_order);
+  RUN_TEST(test_send_unreliable_fails_if_not_connected);
+  RUN_TEST(test_send_unreliable_delivers_tagged_message);
   RUN_TEST(test_clock_sync_message_is_delivered);
   RUN_TEST(test_close_connection);
   RUN_TEST(test_reopen_connection_after_close);

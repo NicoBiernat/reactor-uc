@@ -4,10 +4,12 @@
  * Port of src/platform/zephyr/coap_udp_ip_channel.c (which is a port of src/platform/riot/coap_udp_ip_channel.c).
  * The protocol on the wire is identical: every federate runs a CoAP server with the resources /connect, /disconnect
  * and /message and talks to its peers with POST requests. Peers are identified by their IP address. Every request is
- * confirmable (CON), except the timing messages of clock-sync rounds (non-confirmable, NON, see send_blocking).
+ * confirmable (CON), except the messages the runtime sends with send_unreliable (non-confirmable, NON): the tagged
+ * messages of @lossy connections and the timing messages of clock-sync rounds.
  *
  * Threads:
- *  - Runtime thread: open_connection, send_blocking, close_connection, ... It sends new requests itself.
+ *  - Runtime thread: open_connection, send_blocking, send_unreliable, close_connection, ... It sends new requests
+ *    itself.
  *  - I/O thread (ours): runs the libcoap server (resource handlers incl. the receive callback), receives the ACKs,
  *    retransmits and sends the /connect requests.
  *
@@ -1014,29 +1016,13 @@ static void CoapUdpIpChannel_close_connection(NetworkChannel* untyped_self) {
 }
 
 /**
- * The timing messages of a clock-sync round are sent non-confirmable (NON). They carry the physical time at which
- * they were sent, so a delayed delivery is wrong rather than late: a retransmitted SyncResponse (or a message that
- * waited for the ACK of the previous one) arrives with an old timestamp and yields a wrong clock offset. A lost
- * message only loses the round (sequence numbers), and the next round starts one period later.
- * Priority messages build the clock-sync tree and stay confirmable.
+ * Send a non-confirmable (NON) message right away: it bypasses the send queue and is never retransmitted. The server
+ * does not answer it. Used by the runtime for the tagged messages of @lossy connections and for the timing messages
+ * of clock-sync rounds (a retransmitted timing message would carry an old timestamp and yield a wrong clock offset).
  */
-static bool _CoapUdpIpChannel_is_non_confirmable(const FederateMessage* message) {
-  if (message->which_message != FederateMessage_clock_sync_msg_tag) {
-    return false;
-  }
-  switch (message->message.clock_sync_msg.which_message) {
-  case ClockSyncMessage_request_sync_tag:
-  case ClockSyncMessage_sync_response_tag:
-  case ClockSyncMessage_delay_request_tag:
-  case ClockSyncMessage_delay_response_tag:
-    return true;
-  default:
-    return false;
-  }
-}
-
-/** Send a NON message right away: it bypasses the send queue. The server does not answer it. */
-static lf_ret_t _CoapUdpIpChannel_send_non_confirmable(CoapUdpIpChannel* self, const FederateMessage* message) {
+static lf_ret_t CoapUdpIpChannel_send_unreliable(NetworkChannel* untyped_self, const FederateMessage* message) {
+  COAP_UDP_IP_CHANNEL_DEBUG("Send unreliable");
+  CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
   uint8_t payload[COAP_UDP_IP_CHANNEL_MAX_MESSAGE_SIZE];
   int payload_len = serialize_to_protobuf(message, payload, sizeof(payload));
   if (payload_len < 0) {
@@ -1066,10 +1052,6 @@ static lf_ret_t _CoapUdpIpChannel_send_non_confirmable(CoapUdpIpChannel* self, c
 static lf_ret_t CoapUdpIpChannel_send_blocking(NetworkChannel* untyped_self, const FederateMessage* message) {
   COAP_UDP_IP_CHANNEL_DEBUG("Send blocking");
   CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
-
-  if (_CoapUdpIpChannel_is_non_confirmable(message)) {
-    return _CoapUdpIpChannel_send_non_confirmable(self, message);
-  }
 
   uint8_t buf[COAP_UDP_IP_CHANNEL_PACKET_SIZE];
   struct sockaddr_storage remote;
@@ -1187,6 +1169,7 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
   self->super.open_connection = CoapUdpIpChannel_open_connection;
   self->super.close_connection = CoapUdpIpChannel_close_connection;
   self->super.send_blocking = CoapUdpIpChannel_send_blocking;
+  self->super.send_unreliable = CoapUdpIpChannel_send_unreliable;
   self->super.register_receive_callback = CoapUdpIpChannel_register_receive_callback;
   self->super.free = CoapUdpIpChannel_free;
 
