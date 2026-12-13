@@ -375,6 +375,7 @@ void S4NOCPollChannel_ctor(S4NOCPollChannel* self, unsigned int destination_core
   self->super.super.open_connection = S4NOCPollChannel_open_connection;
   self->super.super.close_connection = S4NOCPollChannel_close_connection;
   self->super.super.send_blocking = S4NOCPollChannel_send_blocking;
+  self->super.super.send_unreliable = NULL;
   self->super.super.register_receive_callback = S4NOCPollChannel_register_receive_callback;
   self->super.super.free = S4NOCPollChannel_free;
   self->super.poll = S4NOCPollChannel_poll;

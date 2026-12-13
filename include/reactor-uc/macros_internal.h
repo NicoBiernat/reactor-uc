@@ -529,16 +529,16 @@ typedef struct FederatedOutputConnection FederatedOutputConnection;
     FederatedOutputConnection super;                                                                                   \
   } ReactorName##_##OutputName##_conn;
 
-#define LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(ReactorName, OutputName, BufferType, DestinationConnId)             \
+#define LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(ReactorName, OutputName, BufferType, DestinationConnId, IsLossy)    \
   void ReactorName##_##OutputName##_conn_ctor(ReactorName##_##OutputName##_conn* self, Reactor* parent,                \
                                               FederatedConnectionBundle* bundle) {                                     \
     FederatedOutputConnection_ctor(&self->super, parent, bundle, DestinationConnId, (void*)&self->payload_buf,         \
-                                   sizeof(self->payload_buf[0]));                                                      \
+                                   sizeof(self->payload_buf[0]), IsLossy);                                             \
   }
-#define LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(ReactorName, OutputName, DestinationConnId)                    \
+#define LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(ReactorName, OutputName, DestinationConnId, IsLossy)           \
   void ReactorName##_##OutputName##_conn_ctor(ReactorName##_##OutputName##_conn* self, Reactor* parent,                \
                                               FederatedConnectionBundle* bundle) {                                     \
-    FederatedOutputConnection_ctor(&self->super, parent, bundle, DestinationConnId, NULL, 0);                          \
+    FederatedOutputConnection_ctor(&self->super, parent, bundle, DestinationConnId, NULL, 0, IsLossy);                 \
   }
 
 #define LF_FEDERATED_OUTPUT_CONNECTION_INSTANCE(ReactorName, OutputName) ReactorName##_##OutputName##_conn OutputName

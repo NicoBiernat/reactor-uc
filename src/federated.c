@@ -48,9 +48,14 @@ static void FederatedOutputConnection_flush(Reaction* reaction) {
     } else {
       tagged_msg->payload.size = msg_size;
 
-      LF_DEBUG(FED, "FedOutConn %p sending tagged message conn_id=%" PRId32 " size=%u tag:" PRINTF_TAG, trigger,
-               tagged_msg->conn_id, tagged_msg->payload.size, PRINTF_TAG_ARGS(tagged_msg->tag));
-      if (channel->send_blocking(channel, send_msg) != LF_OK) {
+      LF_DEBUG(FED, "FedOutConn %p sending %s tagged message conn_id=%" PRId32 " size=%u tag:" PRINTF_TAG, trigger,
+               self->lossy ? "lossy" : "reliable", tagged_msg->conn_id, tagged_msg->payload.size,
+               PRINTF_TAG_ARGS(tagged_msg->tag));
+      // A lossy connection sends its message once, without retransmission, and does not wait behind the
+      // reliable messages of the channel. FederatedConnectionBundle_validate ensures that the channel supports it.
+      lf_ret_t ret =
+          self->lossy ? channel->send_unreliable(channel, send_msg) : channel->send_blocking(channel, send_msg);
+      if (ret != LF_OK) {
         LF_ERR(FED, "FedOutConn %p failed to send message", trigger);
       }
     }
@@ -82,13 +87,14 @@ void FederatedOutputConnection_trigger_downstream(Connection* _self, tag_t inten
 }
 
 void FederatedOutputConnection_ctor(FederatedOutputConnection* self, Reactor* parent, FederatedConnectionBundle* bundle,
-                                    int conn_id, void* payload_buf, size_t payload_size) {
+                                    int conn_id, void* payload_buf, size_t payload_size, bool lossy) {
   Connection_ctor(&self->super, TRIG_CONN_FEDERATED_OUTPUT, parent, NULL, 0, NULL, NULL, NULL,
                   FederatedOutputConnection_trigger_downstream);
   self->conn_id = conn_id;
   self->bundle = bundle;
   self->payload_buf = payload_buf;
   self->payload_size = payload_size;
+  self->lossy = lossy;
   Reaction_ctor(&self->flush_reaction, parent, FederatedOutputConnection_flush, NULL, 0, (size_t)conn_id, NULL, 0,
                 NULL);
   self->flush_reaction.calculate_level = FederatedOutputConnection_flush_calculate_level;
@@ -345,5 +351,7 @@ void FederatedConnectionBundle_validate(FederatedConnectionBundle* bundle) {
     validate(bundle->outputs[i]);
     validate(bundle->serialize_hooks[i]);
     validate(bundle->outputs[i]->super.super.parent);
+    // A lossy connection needs a channel that can send unreliably (the code generator rejects the others).
+    validate(!bundle->outputs[i]->lossy || bundle->net_channel->send_unreliable != NULL);
   }
 }

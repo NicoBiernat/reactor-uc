@@ -689,6 +689,7 @@ void BleChannel_ctor(BleChannel* self, BleChannelRole role, const char* device_n
   self->super.super.open_connection = BleChannel_open_connection;
   self->super.super.close_connection = BleChannel_close_connection;
   self->super.super.send_blocking = BleChannel_send_blocking;
+  self->super.super.send_unreliable = NULL;
   self->super.super.register_receive_callback = BleChannel_register_receive_callback;
   self->super.super.free = BleChannel_free;
   self->super.poll = BleChannel_poll;

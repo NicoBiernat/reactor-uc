@@ -179,6 +179,7 @@ void UartChannelCore_ctor(UartChannelCore* self,
   self->super.super.open_connection = UartChannelCore_open_connection;
   self->super.super.close_connection = UartChannelCore_close_connection;
   self->super.super.send_blocking = UartChannelCore_send_blocking;
+  self->super.super.send_unreliable = NULL;
   self->super.super.register_receive_callback = UartChannelCore_register_receive_callback;
   self->super.super.free = UartChannelCore_free;
   self->super.poll = UartChannelCore_poll;

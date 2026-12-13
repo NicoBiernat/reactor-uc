@@ -6,6 +6,11 @@
 
 #define REMOTE_PROTOCOL_FAMILY AF_INET
 
+// true: the connection to the receiver is @lossy, its messages are sent non-confirmable (send_unreliable).
+#ifndef LOSSY_CONNECTION
+#define LOSSY_CONNECTION false
+#endif
+
 typedef struct {
   int size;
   char msg[512];
@@ -60,7 +65,7 @@ LF_REACTOR_CTOR_SIGNATURE_WITH_PARAMETERS(Sender, OutputExternalCtorArgs* out_ex
 }
 
 LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_STRUCT(Sender, out, lf_msg_t)
-LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(Sender, out, lf_msg_t, 0)
+LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(Sender, out, lf_msg_t, 0, LOSSY_CONNECTION)
 
 typedef struct {
   FederatedConnectionBundle super;

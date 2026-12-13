@@ -1,6 +1,7 @@
 package org.lflang.generator.uc
 
 import java.util.*
+import org.lflang.AttributeUtils
 import org.lflang.TimeValue
 import org.lflang.allConnections
 import org.lflang.ast.ASTUtils
@@ -131,6 +132,7 @@ class UcConnectionGenerator(
                   c.src.federate?.let { federateKey(it.inst, it.bankIdx) },
                   c.dest.federate?.let { federateKey(it.inst, it.bankIdx) },
                   c.getChannelType(),
+                  AttributeUtils.isLossy(c.conn),
                   c.src.portIdx,
               )
           else
@@ -178,6 +180,13 @@ class UcConnectionGenerator(
   }
 
   companion object {
+    /**
+     * Channel types whose runtime implementation can send unreliably (NetworkChannel::send_unreliable).
+     * CUSTOM channels are checked at runtime.
+     */
+    private val UNRELIABLE_CAPABLE_CHANNEL_TYPES =
+        setOf(NetworkChannelType.COAP_UDP_IP, NetworkChannelType.CUSTOM)
+
     private val Connection.delayString
       get(): String = this.delay.orNever().toCCode()
 
@@ -564,9 +573,9 @@ class UcConnectionGenerator(
 
   private fun generateFederatedOutputCtor(conn: UcFederatedGroupedConnection) =
       if (conn.isVoid)
-          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(${variant.codeType}, ${conn.uniqueName()}, ${conn.getDestinationConnectionId()});"
+          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_VOID_CTOR(${variant.codeType}, ${conn.uniqueName()}, ${conn.getDestinationConnectionId()}, ${conn.isLossy});"
       else
-          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(${variant.codeType}, ${conn.uniqueName()}, ${conn.srcType!!.toText()}, ${conn.getDestinationConnectionId()});"
+          "LF_DEFINE_FEDERATED_OUTPUT_CONNECTION_CTOR(${variant.codeType}, ${conn.uniqueName()}, ${conn.srcType!!.toText()}, ${conn.getDestinationConnectionId()}, ${conn.isLossy});"
 
   private fun generateFederatedConnectionSelfStruct(conn: UcFederatedGroupedConnection) =
       if (conn.srcFed == currentFederate) generateFederatedOutputSelfStruct(conn)
@@ -901,4 +910,15 @@ class UcConnectionGenerator(
 
   /** Whether all federates are (transitively) connected with each other. */
   fun areFederatesFullyConnected(): Boolean = federationConnections().fullyConnected
+
+  /**
+   * The federated connections of this federate that are annotated with @lossy but go over a channel
+   * that can only deliver reliably. The runtime has no unreliable send for those channels.
+   */
+  fun getLossyConnectionsOnReliableChannels(): List<UcFederatedGroupedConnection> =
+      federatedConnectionBundles
+          .filter { it.networkChannel.type !in UNRELIABLE_CAPABLE_CHANNEL_TYPES }
+          .flatMap { bundle ->
+            bundle.groupedConnections.filter { it.isLossy && it.srcFed == currentFederate }
+          }
 }

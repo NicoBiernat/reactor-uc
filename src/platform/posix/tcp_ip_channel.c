@@ -711,6 +711,7 @@ void TcpIpChannel_ctor(TcpIpChannel* self, const char* host, unsigned short port
   self->super.open_connection = TcpIpChannel_open_connection;
   self->super.close_connection = TcpIpChannel_close_connection;
   self->super.send_blocking = TcpIpChannel_send_blocking;
+  self->super.send_unreliable = NULL;
   self->super.register_receive_callback = TcpIpChannel_register_receive_callback;
   self->super.free = TcpIpChannel_free;
   self->super.expected_connect_duration = TCP_IP_CHANNEL_EXPECTED_CONNECT_DURATION; // Needed for Zephyr

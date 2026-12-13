@@ -109,7 +109,7 @@ static void setup(void) {
   bundle.net_channel = &channel;
   serialize_hooks[0] = serialize_int;
   bundle.serialize_hooks = serialize_hooks;
-  FederatedOutputConnection_ctor(&conn, &parent, &bundle, 0, &payload_buf, sizeof(payload_buf));
+  FederatedOutputConnection_ctor(&conn, &parent, &bundle, 0, &payload_buf, sizeof(payload_buf), false);
   conn.super.upstream = &upstream;
 
   log_len = 0;
