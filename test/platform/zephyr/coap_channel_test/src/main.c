@@ -203,6 +203,30 @@ void test_total_stats_count_messages(void) {
   TEST_ASSERT_EQUAL(0, after.rx_dup - before.rx_dup);
 }
 
+void test_send_unreliable_delivers_messages(void) {
+  TEST_ASSERT_NOT_NULL(channel->send_unreliable);
+  TEST_ASSERT_OK(channel->open_connection(channel));
+  TEST_ASSERT_TRUE(wait_until_connected());
+  channel->register_receive_callback(channel, server_callback_handler, &bundle);
+
+  FederateMessage msg;
+  for (int i = 0; i < NUM_MESSAGES; i++) {
+    build_message(&msg, i);
+    TEST_ASSERT_OK(channel->send_unreliable(channel, &msg));
+  }
+  // Loopback loses nothing, so every NON message arrives (in any order).
+  for (int i = 0; i < 200 && received_count < NUM_MESSAGES; i++) {
+    k_msleep(10);
+  }
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, received_count);
+}
+
+void test_send_unreliable_fails_if_not_connected(void) {
+  FederateMessage msg;
+  build_message(&msg, MESSAGE_CONNECTION_ID);
+  TEST_ASSERT_EQUAL(LF_ERR, channel->send_unreliable(channel, &msg));
+}
+
 void test_close_connection(void) {
   TEST_ASSERT_OK(channel->open_connection(channel));
   TEST_ASSERT_TRUE(wait_until_connected());
@@ -273,6 +297,8 @@ int main(void) {
   RUN_TEST(test_client_send_and_server_recv);
   RUN_TEST(test_send_multiple_messages_in_order);
   RUN_TEST(test_total_stats_count_messages);
+  RUN_TEST(test_send_unreliable_delivers_messages);
+  RUN_TEST(test_send_unreliable_fails_if_not_connected);
   RUN_TEST(test_close_connection);
   RUN_TEST(test_reopen_connection_after_close);
   RUN_TEST(test_connect_after_free_with_request_in_flight);
