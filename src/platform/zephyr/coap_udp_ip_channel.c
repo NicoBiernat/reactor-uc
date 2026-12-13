@@ -758,7 +758,7 @@ static int _CoapUdpIpChannel_server_message_handler(struct coap_resource* resour
 
   // CoAP retransmits a CON request if our ACK got lost => do not deliver the message twice.
   // The sender has at most one CON message in flight per channel, so remembering the last ID is sufficient.
-  // NON messages (see send_blocking) are never retransmitted and may arrive while a CON message is retransmitted,
+  // NON messages (see send_unreliable) are never retransmitted and may arrive while a CON message is retransmitted,
   // so they neither are checked nor replace the remembered ID.
   uint16_t mid = coap_header_get_id(request);
   bool confirmable = coap_header_get_type(request) == COAP_TYPE_CON;
@@ -798,17 +798,20 @@ static int _CoapUdpIpChannel_server_message_handler(struct coap_resource* resour
     COAP_UDP_IP_CHANNEL_WARN("Server message handler: No receive callback registered => dropping message");
   }
 
+  bool tagged = msg.which_message == FederateMessage_tagged_message_tag;
   k_mutex_lock(&coap_lock, K_FOREVER);
   if (confirmable) {
     coap_total_stats.rx_con++;
   } else {
     coap_total_stats.rx_non++;
+    coap_total_stats.rx_non_tagged += tagged;
   }
 #if COAP_UDP_IP_CHANNEL_STATS
   if (confirmable) {
     self->stats.rx_con++;
   } else {
     self->stats.rx_non++;
+    self->stats.rx_non_tagged += tagged;
   }
   _CoapUdpIpChannel_stats_record(self->stats.rx_handler_us, &self->stats.rx_handler_max_us,
                                  _CoapUdpIpChannel_us_since(handler_start));
@@ -944,29 +947,15 @@ static void CoapUdpIpChannel_close_connection(NetworkChannel* untyped_self) {
 }
 
 /**
- * The timing messages of a clock-sync round are sent non-confirmable (NON). They carry the physical time at which
- * they were sent, so a delayed delivery is wrong rather than late: a retransmitted SyncResponse (or a message that
- * waited for the ACK of the previous one) arrives with an old timestamp and yields a wrong clock offset. A lost
- * message only loses the round (sequence numbers), and the next round starts one period later.
- * Priority messages build the clock-sync tree and stay confirmable.
+ * NetworkChannel::send_unreliable: send a non-confirmable (NON) request right away. It bypasses the send queue, is
+ * never retransmitted and the server does not answer it. Used for the timing messages of clock synchronization (a
+ * retransmitted one would carry an old timestamp) and the tagged messages of @lossy connections (a retransmitted
+ * one would arrive after it was superseded, and blocks the queue meanwhile).
  */
-static bool _CoapUdpIpChannel_is_non_confirmable(const FederateMessage* message) {
-  if (message->which_message != FederateMessage_clock_sync_msg_tag) {
-    return false;
-  }
-  switch (message->message.clock_sync_msg.which_message) {
-  case ClockSyncMessage_request_sync_tag:
-  case ClockSyncMessage_sync_response_tag:
-  case ClockSyncMessage_delay_request_tag:
-  case ClockSyncMessage_delay_response_tag:
-    return true;
-  default:
-    return false;
-  }
-}
-
-/** Send a NON message right away: it bypasses the send queue. The server does not answer it. */
-static lf_ret_t _CoapUdpIpChannel_send_non_confirmable(CoapUdpIpChannel* self, const FederateMessage* message) {
+static lf_ret_t CoapUdpIpChannel_send_unreliable(NetworkChannel* untyped_self, const FederateMessage* message) {
+  COAP_UDP_IP_CHANNEL_DEBUG("Send unreliable");
+  CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
+  bool tagged = message->which_message == FederateMessage_tagged_message_tag;
   uint8_t payload[COAP_UDP_IP_CHANNEL_MAX_MESSAGE_SIZE];
   int payload_len = serialize_to_protobuf(message, payload, sizeof(payload));
   if (payload_len < 0) {
@@ -980,8 +969,10 @@ static lf_ret_t _CoapUdpIpChannel_send_non_confirmable(CoapUdpIpChannel* self, c
   uint16_t mid = coap_next_id();
   struct sockaddr remote = self->remote;
   coap_total_stats.sent_non += connected;
+  coap_total_stats.sent_non_tagged += connected && tagged;
 #if COAP_UDP_IP_CHANNEL_STATS
   self->stats.sent_non += connected;
+  self->stats.sent_non_tagged += connected && tagged;
 #endif
   k_mutex_unlock(&coap_lock);
   if (!connected) {
@@ -1000,10 +991,6 @@ static lf_ret_t _CoapUdpIpChannel_send_non_confirmable(CoapUdpIpChannel* self, c
 static lf_ret_t CoapUdpIpChannel_send_blocking(NetworkChannel* untyped_self, const FederateMessage* message) {
   COAP_UDP_IP_CHANNEL_DEBUG("Send blocking");
   CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
-
-  if (_CoapUdpIpChannel_is_non_confirmable(message)) {
-    return _CoapUdpIpChannel_send_non_confirmable(self, message);
-  }
 
   uint8_t buf[COAP_UDP_IP_CHANNEL_PACKET_SIZE];
   struct sockaddr remote;
@@ -1117,15 +1104,16 @@ static void CoapUdpIpChannel_free(NetworkChannel* untyped_self) {
   } else {
     zsock_inet_ntop(AF_INET6, &((struct sockaddr_in6*)&self->remote)->sin6_addr, peer, sizeof(peer));
   }
-  COAP_UDP_IP_CHANNEL_INFO("Stats %s: sent con=%u non=%u retransmissions=%u acked=%u failed=%u dropped=%u "
-                           "late acks=%u",
-                           peer, st.sent_con, st.sent_non, st.retransmissions, st.acked, st.failed, st.dropped,
-                           st.late_acks);
+  COAP_UDP_IP_CHANNEL_INFO("Stats %s: sent con=%u non=%u (lossy %u) retransmissions=%u acked=%u failed=%u "
+                           "dropped=%u late acks=%u",
+                           peer, st.sent_con, st.sent_non, st.sent_non_tagged, st.retransmissions, st.acked, st.failed,
+                           st.dropped, st.late_acks);
   COAP_UDP_IP_CHANNEL_INFO("Stats %s: ack time %u/%u/%u/%u/%u/%u max %u us", peer, st.ack_us[0], st.ack_us[1],
                            st.ack_us[2], st.ack_us[3], st.ack_us[4], st.ack_us[5], st.ack_max_us);
   COAP_UDP_IP_CHANNEL_INFO("Stats %s: send wait %u/%u/%u/%u/%u/%u max %u us", peer, st.wait_us[0], st.wait_us[1],
                            st.wait_us[2], st.wait_us[3], st.wait_us[4], st.wait_us[5], st.wait_max_us);
-  COAP_UDP_IP_CHANNEL_INFO("Stats %s: received con=%u non=%u duplicates=%u", peer, st.rx_con, st.rx_non, st.rx_dup);
+  COAP_UDP_IP_CHANNEL_INFO("Stats %s: received con=%u non=%u (lossy %u) duplicates=%u", peer, st.rx_con, st.rx_non,
+                           st.rx_non_tagged, st.rx_dup);
   COAP_UDP_IP_CHANNEL_INFO("Stats %s: rx handler %u/%u/%u/%u/%u/%u max %u us", peer, st.rx_handler_us[0],
                            st.rx_handler_us[1], st.rx_handler_us[2], st.rx_handler_us[3], st.rx_handler_us[4],
                            st.rx_handler_us[5], st.rx_handler_max_us);
@@ -1204,6 +1192,7 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
   self->super.open_connection = CoapUdpIpChannel_open_connection;
   self->super.close_connection = CoapUdpIpChannel_close_connection;
   self->super.send_blocking = CoapUdpIpChannel_send_blocking;
+  self->super.send_unreliable = CoapUdpIpChannel_send_unreliable;
   self->super.register_receive_callback = CoapUdpIpChannel_register_receive_callback;
   self->super.free = CoapUdpIpChannel_free;
 
