@@ -729,18 +729,20 @@ static int _CoapUdpIpChannel_server_message_handler(struct coap_resource* resour
     COAP_UDP_IP_CHANNEL_WARN("Server message handler: No receive callback registered => dropping message");
   }
 
+  bool tagged = msg.which_message == FederateMessage_tagged_message_tag;
   k_mutex_lock(&coap_lock, K_FOREVER);
   if (confirmable) {
     coap_total_stats.rx_con++;
   } else {
     coap_total_stats.rx_non++;
+    coap_total_stats.rx_non_tagged += tagged;
   }
 #if COAP_UDP_IP_CHANNEL_STATS
   if (confirmable) {
     self->stats.rx_con++;
   } else {
     self->stats.rx_non++;
-    self->stats.rx_non_tagged += msg.which_message == FederateMessage_tagged_message_tag;
+    self->stats.rx_non_tagged += tagged;
   }
   _CoapUdpIpChannel_stats_record(self->stats.rx_handler_us, &self->stats.rx_handler_max_us,
                                  _CoapUdpIpChannel_us_since(handler_start));
@@ -884,6 +886,7 @@ static void CoapUdpIpChannel_close_connection(NetworkChannel* untyped_self) {
 static lf_ret_t CoapUdpIpChannel_send_unreliable(NetworkChannel* untyped_self, const FederateMessage* message) {
   COAP_UDP_IP_CHANNEL_DEBUG("Send unreliable");
   CoapUdpIpChannel* self = (CoapUdpIpChannel*)untyped_self;
+  bool tagged = message->which_message == FederateMessage_tagged_message_tag;
   uint8_t payload[COAP_UDP_IP_CHANNEL_MAX_MESSAGE_SIZE];
   int payload_len = serialize_to_protobuf(message, payload, sizeof(payload));
   if (payload_len < 0) {
@@ -897,9 +900,10 @@ static lf_ret_t CoapUdpIpChannel_send_unreliable(NetworkChannel* untyped_self, c
   uint16_t mid = coap_next_id();
   struct sockaddr remote = self->remote;
   coap_total_stats.sent_non += connected;
+  coap_total_stats.sent_non_tagged += connected && tagged;
 #if COAP_UDP_IP_CHANNEL_STATS
   self->stats.sent_non += connected;
-  self->stats.sent_non_tagged += connected && message->which_message == FederateMessage_tagged_message_tag;
+  self->stats.sent_non_tagged += connected && tagged;
 #endif
   k_mutex_unlock(&coap_lock);
   if (!connected) {

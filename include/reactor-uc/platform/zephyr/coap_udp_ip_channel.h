@@ -208,7 +208,8 @@ void CoapUdpIpChannel_ctor(CoapUdpIpChannel* self, const char* remote_address, i
  */
 typedef struct {
   uint32_t sent_con;        // confirmable /message requests (first transmissions)
-  uint32_t sent_non;        // non-confirmable /message requests (clock-sync timing messages)
+  uint32_t sent_non;        // non-confirmable /message requests (send_unreliable: clock-sync timing messages and the
+                            // tagged messages of @lossy connections)
   uint32_t retransmissions; // retransmissions of confirmable /message requests
   uint32_t acked;           // confirmable /message requests that were acknowledged
   uint32_t failed;          // confirmable /message requests that failed (no ACK after all retransmissions, reset or
@@ -218,6 +219,10 @@ typedef struct {
   uint32_t rx_non;          // non-confirmable /message requests received and delivered
   uint32_t rx_dup;          // retransmissions of an already delivered request (our ACK was lost or late)
   uint32_t connect_failed;  // /connect requests that were rejected or not answered (retried by the channel)
+  // Tagged messages of @lossy connections among sent_non / rx_non. NON messages are never retransmitted, so the sum
+  // of sent_non_tagged over all nodes minus the sum of rx_non_tagged is the number of lost @lossy messages.
+  uint32_t sent_non_tagged;
+  uint32_t rx_non_tagged;
 } CoapUdpIpChannelTotalStats;
 
 /** Copy the counters of all CoAP channels of this node (see CoapUdpIpChannelTotalStats) into @p stats. */

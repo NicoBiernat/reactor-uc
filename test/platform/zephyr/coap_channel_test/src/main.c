@@ -203,12 +203,15 @@ void test_total_stats_count_messages(void) {
   TEST_ASSERT_EQUAL(0, after.rx_dup - before.rx_dup);
 }
 
-void test_send_unreliable_delivers_messages(void) {
+void test_send_unreliable_counts_tagged_non_messages(void) {
+  CoapUdpIpChannelTotalStats before;
+  CoapUdpIpChannelTotalStats after;
   TEST_ASSERT_NOT_NULL(channel->send_unreliable);
   TEST_ASSERT_OK(channel->open_connection(channel));
   TEST_ASSERT_TRUE(wait_until_connected());
   channel->register_receive_callback(channel, server_callback_handler, &bundle);
 
+  CoapUdpIpChannel_get_total_stats(&before);
   FederateMessage msg;
   for (int i = 0; i < NUM_MESSAGES; i++) {
     build_message(&msg, i);
@@ -219,6 +222,16 @@ void test_send_unreliable_delivers_messages(void) {
     k_msleep(10);
   }
   TEST_ASSERT_EQUAL(NUM_MESSAGES, received_count);
+  CoapUdpIpChannel_get_total_stats(&after);
+
+  // Sent and received as NON, counted as tagged (lossy) messages, never as CON or acknowledged.
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.sent_non - before.sent_non);
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.sent_non_tagged - before.sent_non_tagged);
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.rx_non - before.rx_non);
+  TEST_ASSERT_EQUAL(NUM_MESSAGES, after.rx_non_tagged - before.rx_non_tagged);
+  TEST_ASSERT_EQUAL(0, after.sent_con - before.sent_con);
+  TEST_ASSERT_EQUAL(0, after.rx_con - before.rx_con);
+  TEST_ASSERT_EQUAL(0, after.retransmissions - before.retransmissions);
 }
 
 void test_send_unreliable_fails_if_not_connected(void) {
@@ -297,7 +310,7 @@ int main(void) {
   RUN_TEST(test_client_send_and_server_recv);
   RUN_TEST(test_send_multiple_messages_in_order);
   RUN_TEST(test_total_stats_count_messages);
-  RUN_TEST(test_send_unreliable_delivers_messages);
+  RUN_TEST(test_send_unreliable_counts_tagged_non_messages);
   RUN_TEST(test_send_unreliable_fails_if_not_connected);
   RUN_TEST(test_close_connection);
   RUN_TEST(test_reopen_connection_after_close);
